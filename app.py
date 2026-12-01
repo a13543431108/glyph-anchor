@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_file
 import torch
 import torch.nn.functional as F
 import cv2
@@ -1134,6 +1134,98 @@ def predict():
     except Exception as e:
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
+
+# ===== 工作台：给非技术使用者用的一个页面 + 两个接口 =====
+@app.route('/workbench')
+def workbench():
+    p = os.path.join(CACHE_DIR, 'workbench.html')
+    if not os.path.exists(p):
+        return "缺少 workbench.html", 404
+    return send_file(p, mimetype='text/html')
+
+
+def _reload_library():
+    """个人模板变了就重建字库（约十秒），重建期间旧字库继续对外服务。"""
+    global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT
+    try:
+        V, P, B, C, As = build_template_library(model, tag="主")
+        TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
+        PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
+        TEMPLATE_CHARS = C
+        print("♻️ 字库已重建（%d 条模板），新固化的字已生效" % len(C))
+        return True
+    except Exception:
+        traceback.print_exc()
+        return False
+
+
+@app.route('/api/recognize', methods=['POST'])
+def api_recognize():
+    """工作台用：一张图（只含一个字形）-> Top-5（字 + 图库图 + 概率 + 特征提示）"""
+    try:
+        t0 = time.time()
+        img_data = request.json['image'].split(',')[1]
+        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        np_img = np.array(img, np.uint8)
+        if float(np.mean(np_img)) > 127:
+            np_img = 255 - np_img
+        coords = cv2.findNonZero((np_img > 25).astype(np.uint8))
+        if coords is None:
+            return jsonify({'ok': False, 'error': '这张图里没找到笔画，换一张试试'})
+        x, y, w, h = cv2.boundingRect(coords)
+        crop = np_img[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2]
+        cv_ = photo_char_canvas(crop)
+        if cv_ is None:
+            return jsonify({'ok': False, 'error': '字形太小或太淡，裁紧一点再试'})
+        qasp = float(w) / max(1, h)
+        t = torch.tensor(cv_.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(device)
+        vec, grid = forward_dual(t)
+        s = score_templates(vec, grid, asp=torch.tensor([qasp], dtype=torch.float32, device=device))[0]
+        cs = cos_of(vec, grid)[0]
+        tk_s, tk_i = torch.topk(s, 5)
+        res = pack_candidates([TEMPLATE_CHARS[i.item()] for i in tk_i],
+                              [float(tk_s[j]) for j in range(len(tk_i))],
+                              [float(cs[i]) for i in tk_i], qimg=cv_)
+        _, qb = cv2.imencode('.png', (255 - cv_).astype(np.uint8))
+        return jsonify({'ok': True, 'text': res[0]['char'], 'topk': res,
+                        'query_img': base64.b64encode(qb.tobytes()).decode(),
+                        'ms': round((time.time() - t0) * 1000, 1)})
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)})
+
+
+@app.route('/api/anchor', methods=['POST'])
+def api_anchor():
+    """工作台用：专家确认了字形归属 -> 存成个人模板（库内即时生效，不用重训）"""
+    try:
+        ch = (request.json.get('char') or '').strip()
+        if len(ch) != 1:
+            return jsonify({'ok': False, 'error': '请只填一个字'})
+        img_data = request.json['image'].split(',')[1]
+        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        np_img = np.array(img, np.uint8)
+        if float(np.mean(np_img)) <= 127:
+            np_img = 255 - np_img                       # 统一成白底黑字存盘
+        coords = cv2.findNonZero((255 - np_img > 25).astype(np.uint8))
+        if coords is None:
+            return jsonify({'ok': False, 'error': '这张图里没找到笔画'})
+        x, y, w, h = cv2.boundingRect(coords)
+        sample = np_img[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2]
+        pdir = os.path.join(CACHE_DIR, 'personal_templates')
+        os.makedirs(pdir, exist_ok=True)
+        n = 1
+        while os.path.exists(os.path.join(pdir, "%s_%d.png" % (ch, n))):
+            n += 1
+        path = os.path.join(pdir, "%s_%d.png" % (ch, n))
+        cv2.imencode('.png', sample)[1].tofile(path)     # 中文路径用 tofile，别用 imwrite
+        threading.Thread(target=_reload_library, daemon=True).start()
+        return jsonify({'ok': True, 'file': os.path.basename(path),
+                        'msg': '字库正在后台重建，约十秒后这个字就会参与检索。'})
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)})
+
 
 def open_browser():
     time.sleep(1.5)
