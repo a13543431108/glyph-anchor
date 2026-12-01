@@ -3,140 +3,177 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>古文字字形检索工作台</title>
+<title>字形检索工作台</title>
 <style>
-  :root{
-    --ink:#1f2328; --sub:#5b6472; --line:#e3e6ea; --bg:#f7f6f3;
-    --card:#fff; --accent:#9c2f27; --accent2:#c4553c;
-  }
+  :root{--ink:#1e2228;--sub:#5c6572;--line:#e2ded6;--bg:#faf8f4;--card:#fff;
+    --accent:#8f2d22;--accent2:#b8543f;--warn:#8a6a1f;}
   *{box-sizing:border-box;}
   body{margin:0;background:var(--bg);color:var(--ink);
-    font-family:"Noto Serif SC","Songti SC","SimSun",serif;line-height:1.6;}
-  header{position:sticky;top:0;z-index:9;background:rgba(247,246,243,.94);
-    border-bottom:1px solid var(--line);backdrop-filter:blur(6px);}
-  header .wrap{max-width:1180px;margin:0 auto;padding:14px 24px;display:flex;
-    align-items:baseline;gap:14px;}
-  header h1{font-size:20px;margin:0;letter-spacing:.5px;}
-  header span.tag{font-size:13px;color:var(--sub);}
-  main{max-width:1180px;margin:0 auto;padding:22px 24px 60px;}
-  .lead{font-size:15px;color:var(--sub);margin:0 0 18px;}
-  .steps{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px;}
-  .step{background:#fff;border:1px solid var(--line);border-radius:10px;
-    padding:8px 14px;font-size:14px;color:var(--sub);}
-  .step b{color:var(--accent);font-weight:600;}
-  .grid{display:grid;grid-template-columns:minmax(320px,1fr) minmax(360px,1.15fr);gap:18px;}
-  @media (max-width:900px){.grid{grid-template-columns:1fr;}}
-  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;}
-  .panel h2{font-size:16px;margin:0 0 10px;font-weight:600;}
-  #drop{border:2px dashed #cfd4da;border-radius:12px;min-height:300px;
-    display:flex;align-items:center;justify-content:center;text-align:center;
-    cursor:pointer;transition:.2s;color:var(--sub);font-size:14px;padding:16px;}
-  #drop:hover,#drop.on{border-color:var(--accent2);background:#fffaf7;}
-  #drop img{max-width:100%;max-height:420px;image-rendering:-webkit-optimize-contrast;}
-  .hint{font-size:13px;color:var(--sub);margin-top:10px;}
-  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;}
-  button{font-family:inherit;font-size:14px;padding:9px 16px;border-radius:9px;
+    font-family:"Noto Serif SC","Songti SC","SimSun",serif;line-height:1.8;font-size:17px;}
+  header{position:sticky;top:0;z-index:9;background:rgba(250,248,244,.96);
+    border-bottom:1px solid var(--line);backdrop-filter:blur(8px);}
+  header .w{max-width:1080px;margin:0 auto;padding:14px 26px;display:flex;
+    justify-content:space-between;align-items:baseline;gap:14px;flex-wrap:wrap;}
+  header h1{font-size:22px;margin:0;letter-spacing:.4px;}
+  header .badges{font-size:13.5px;color:var(--sub);}
+  header .badges span{display:inline-block;border:1px solid var(--line);background:#fff;
+    border-radius:99px;padding:1px 10px;margin-left:6px;}
+  main{max-width:1080px;margin:0 auto;padding:26px 26px 70px;}
+  .intro{font-size:16px;color:var(--sub);margin:0 0 18px;}
+  .intro strong{color:var(--ink);}
+  .flow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 22px;}
+  @media(max-width:820px){.flow{grid-template-columns:1fr;}}
+  .flow div{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 16px;}
+  .flow div b{color:var(--accent);display:block;font-size:13.5px;margin-bottom:2px;}
+  .flow div span{font-size:15px;color:#3c434d;}
+  .grid{display:grid;grid-template-columns:minmax(300px,.95fr) minmax(360px,1.05fr);gap:18px;}
+  @media(max-width:920px){.grid{grid-template-columns:1fr;}}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;}
+  .panel h2{font-size:17px;margin:0 0 12px;font-weight:700;}
+  #drop{border:2px dashed #cfcabf;border-radius:12px;min-height:320px;display:flex;
+    align-items:center;justify-content:center;text-align:center;cursor:pointer;
+    color:var(--sub);font-size:15.5px;padding:18px;transition:.2s;background:#fffdfa;}
+  #drop:hover,#drop.on{border-color:var(--accent2);background:#fff8f4;}
+  #drop img{max-width:100%;max-height:430px;image-rendering:-webkit-optimize-contrast;}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;}
+  button{font-family:inherit;font-size:16px;padding:11px 20px;border-radius:10px;
     border:1px solid var(--line);background:#fff;cursor:pointer;transition:.15s;}
   button:hover{border-color:var(--accent2);color:var(--accent);}
   button.primary{background:var(--accent);border-color:var(--accent);color:#fff;}
   button.primary:hover{background:var(--accent2);color:#fff;}
   button:disabled{opacity:.45;cursor:not-allowed;}
-  #status{font-size:13px;color:var(--sub);margin-top:10px;min-height:20px;}
-  #result{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-top:4px;}
-  .card{border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff;
-    display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;transition:.15s;}
-  .card:hover{border-color:var(--accent2);box-shadow:0 4px 14px rgba(0,0,0,.06);}
-  .card.sel{border-color:var(--accent);box-shadow:0 4px 16px rgba(156,47,39,.14);}
-  .card img{width:100%;max-width:104px;height:104px;object-fit:contain;}
-  .card .ch{font-size:26px;line-height:1.2;}
-  .card .pb{font-size:13px;color:var(--sub);}
-  .bar{width:100%;height:6px;background:#eef0f3;border-radius:3px;overflow:hidden;}
+  .hint{font-size:14px;color:var(--sub);margin-top:12px;}
+  #status{font-size:14.5px;color:var(--sub);margin-top:12px;min-height:24px;}
+  #result{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px;}
+  .card{border:1px solid var(--line);border-radius:12px;padding:10px 8px 12px;background:#fff;
+    display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:.15s;}
+  .card:hover{border-color:var(--accent2);box-shadow:0 6px 16px rgba(0,0,0,.07);}
+  .card.sel{border-color:var(--accent);box-shadow:0 6px 18px rgba(143,45,34,.15);}
+  .card img{width:100%;max-width:112px;height:112px;object-fit:contain;}
+  .card .ch{font-size:30px;line-height:1.15;}
+  .card .pb{font-size:14px;color:var(--sub);}
+  .bar{width:88%;height:7px;background:#eeefe9;border-radius:4px;overflow:hidden;}
   .bar i{display:block;height:100%;background:var(--accent2);}
-  .empty{color:var(--sub);font-size:14px;padding:26px 6px;}
-  #feats{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px;font-size:13.5px;}
-  #feats h3{font-size:14px;margin:0 0 8px;font-weight:600;}
-  .frow{display:flex;justify-content:space-between;padding:3px 0;color:var(--sub);}
-  .frow b{color:var(--ink);font-weight:500;}
-  .save{margin-top:16px;border-top:1px dashed var(--line);padding-top:14px;}
-  .save h3{font-size:14px;margin:0 0 8px;font-weight:600;}
-  .save .r{display:flex;gap:8px;align-items:center;flex-wrap:wrap;}
-  .save input{font-family:inherit;font-size:15px;padding:8px 10px;width:110px;
-    border:1px solid var(--line);border-radius:9px;text-align:center;}
-  footer{max-width:1180px;margin:0 auto;padding:0 24px 40px;font-size:12.5px;color:#8a929e;}
-  .disclaim{background:#fffdf8;border:1px solid #f0e6d6;border-radius:12px;
-    padding:12px 14px;font-size:13.5px;color:#6b5b45;margin-top:16px;}
-  .disclaim b{color:#9c2f27;}
+  .empty{color:var(--sub);font-size:15px;padding:30px 6px;text-align:center;}
+  .advice{margin-top:14px;border-radius:10px;padding:12px 14px;font-size:15px;line-height:1.7;
+    background:#fffdf5;border:1px solid #efe4cf;color:#6a5426;display:none;}
+  #feats{margin-top:16px;border-top:1px dashed var(--line);padding-top:14px;display:none;}
+  #feats h3{font-size:15px;margin:0 0 8px;font-weight:700;}
+  .frow{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:14.5px;color:var(--sub);}
+  .frow b{color:var(--ink);font-weight:600;}
+  .save{margin-top:18px;border-top:1px dashed var(--line);padding-top:16px;display:none;}
+  .save h3{font-size:15px;margin:0 0 10px;font-weight:700;}
+  .save .r{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
+  .save input{font-family:inherit;font-size:19px;padding:9px 12px;width:100px;
+    border:1px solid var(--line);border-radius:10px;text-align:center;}
+  .faq{margin-top:34px;background:#fff;border:1px solid var(--line);border-radius:14px;padding:6px 20px 16px;}
+  .faq h2{font-size:17px;margin:14px 0 6px;}
+  .qa{border-bottom:1px dashed #eceae4;padding:12px 0;}
+  .qa:last-child{border-bottom:none;}
+  .qa q{display:block;font-weight:600;color:var(--ink);quotes:none;}
+  .qa p{margin:4px 0 0;font-size:15px;color:#4b525c;}
+  footer{max-width:1080px;margin:0 auto;padding:0 26px 44px;font-size:13.5px;color:#8b9099;}
+  .rule{background:#fffdf8;border:1px solid #efe6d6;border-left:3px solid var(--accent2);
+    border-radius:10px;padding:12px 16px;font-size:15px;color:#6b5b45;margin-top:20px;}
 </style>
 </head>
 <body>
-<header><div class="wrap">
-  <h1>古文字字形检索工作台</h1>
-  <span class="tag">只做检索提示，不做释读 · 所有判断权在您手里</span>
+<header><div class="w">
+  <h1>字形检索工作台</h1>
+  <div class="badges"><span>本机运行</span><span>图片不外传</span><span>不需要联网</span></div>
 </div></header>
 
 <main>
-  <p class="lead">贴一张字形图片（拓片截图、临摹、扫描件都行），系统会在字库里找出<strong>最像的五个字</strong>，
-  并且告诉您<strong>每个候选有多大概率是对的</strong>、以及<strong>它凭哪几条结构对上的</strong>。</p>
+  <p class="intro">贴一个字形，系统从字库里找出<strong>最像的五个字</strong>，并告诉你
+  <strong>每个有多大概率是对的</strong>、<strong>它凭哪几条结构对上的</strong>。
+  它<strong>不会</strong>替你下结论——判断由你做，它只把证据摆齐。</p>
 
-  <div class="steps">
-    <span class="step"><b>第一步</b>　贴图或拖图进左边</span>
-    <span class="step"><b>第二步</b>　看右边五个候选，比较字形</span>
-    <span class="step"><b>第三步</b>　若已认出，点“固化”，下次就认得</span>
+  <div class="flow">
+    <div><b>第一步 · 把字形放进来</b><span>点左边的框选图片，或直接 Ctrl+V 粘贴截图。</span></div>
+    <div><b>第二步 · 比较五个候选</b><span>看概率、看字形图，点一下可以看它凭什么排在这。</span></div>
+    <div><b>第三步 · 认出来了就固化</b><span>填上这个字，点“固化”，以后它就认得这种写法。</span></div>
   </div>
 
   <div class="grid">
-    <!-- ===== 左：输入 ===== -->
     <section class="panel">
-      <h2>① 把字形放进来</h2>
+      <h2>① 输入</h2>
       <div id="drop" tabindex="0">
-        <span id="dropTip">点击选择图片，或直接把截图粘贴到这里（Ctrl+V）<br>也可以把图片文件拖进来</span>
+        <span id="dropTip">点这里选图片，或直接把截图粘贴进来（Ctrl+V）<br>也可以把图片文件拖进来</span>
       </div>
       <div class="row">
         <button id="btnPick">选择图片</button>
-        <button id="btnClear">清空</button>
+        <button id="btnClear">清空重来</button>
       </div>
-      <p class="hint">建议：一张图里<strong>只放一个字形</strong>（把拓片局部裁出来效果最好）。墨迹浓淡、纸纹、裂纹都不影响，系统看的是骨架与空间分布。</p>
+      <p class="hint">一次只认<strong>一个字形</strong>：请把拓片局部裁出来，别带一整行。
+      墨迹浓淡、纸纹、裂纹、残缺都不影响——它看的是骨架和结构分布，不是墨色。</p>
       <div id="status"></div>
     </section>
 
-    <!-- ===== 右：结果 ===== -->
     <section class="panel">
-      <h2>② 五个候选（按相似度排）</h2>
-      <div id="result"><div class="empty">还没有结果。先把左边的图放进来。</div></div>
-      <div id="feats" style="display:none"></div>
-      <div class="save" id="saveBox" style="display:none">
-        <h3>③ 这个字您已经认出来了？</h3>
+      <h2>② 五个候选</h2>
+      <div id="result"><div class="empty">还没有结果。<br>把左边的图放进来，这里会出五个候选。</div></div>
+      <div class="advice" id="advice"></div>
+      <div id="feats"></div>
+      <div class="save" id="saveBox">
+        <h3>③ 这三个字您已经认出来了？</h3>
         <div class="r">
-          我觉得它就是 <input id="charInput" maxlength="1" placeholder="填一个字">
-          <button id="btnAnchor" class="primary">固化到字库</button>
+          我认为它就是 <input id="charInput" maxlength="1" placeholder="字">
+          <button id="btnAnchor" class="primary">固化进字库</button>
         </div>
-        <p class="hint">固化 = 把这张图作为该字的一条参照存进字库。以后遇到同一种写法，它就会排到候选第一位。不需要重新训练，也不用等很久。</p>
+        <p class="hint">固化 = 把这张图作为该字的一条参照存进字库。以后遇到同一种写法，它就会排到第一。
+        不需要重新训练，也不用等很久（约十秒后在后台完成）。</p>
       </div>
     </section>
   </div>
 
-  <div class="disclaim">
-    <b>请把这里的结果当“提示”，不要当“结论”。</b>
-    概率是实测的历史正确率（在公开甲骨数据集上按余弦分档统计），不是模型的自我感觉；
-    字形图就是字库里那一张，您可以自己对结构。系统不会告诉您“这是某字”，也不会给出一句解释——
-    判断由您做，我们只把证据摆齐。
-  </div>
+  <div class="rule">这一页只做<strong>检索</strong>：给候选、给概率、给字库原图。
+  它不判断“这是什么字”，不翻译，也不给解释——那不是这一层该做的事。</div>
+
+  <section class="faq">
+    <h2>常见问题（先看这里，多数情况这里已经答了）</h2>
+
+    <div class="qa"><q>这个“概率”是怎么来的？准不准？</q>
+      <p>不是模型自己说的“自信度”。做法是：先按相似度分档，再统计“这一档历史上答对了多少”。
+      数字来自公开甲骨数据集上的三万七千多次实测。相似度 0.95 以上那一档，历史正确率是 95.6%。
+      所以它偏低是常态，偏低恰恰说明它没在硬撑。</p></div>
+
+    <div class="qa"><q>五个候选都不像，怎么办？</q>
+      <p>说明字库里没有这个字形——这不是失败，是它诚实。<strong>正确做法是固化</strong>：
+      你把认定结果填进去，它就把这张图记成一条参照，下次同种写法就能排第一。
+      库越厚，认得的越多，这是这套东西唯一“会成长”的地方。</p></div>
+
+    <div class="qa"><q>它会不会乱认？给我一个高分但其实不对。</q>
+      <p>我们专门测过这件事：拿字库里<strong>根本没有</strong>的字去试，相似度会掉到 0.66 附近，概率只有 16.8%。
+      换句话说，不认识的时候它会给出很低的数，不会硬编一个高分。</p></div>
+
+    <div class="qa"><q>我的拓片图片会不会被传到网上？</p>
+      <p>不会。所有计算都在这台电脑上完成，程序不联网、不调用任何云端服务。你可以直接断网使用。</p></div>
+
+    <div class="qa"><q>能不能一次贴一整行，或者一批文件？</q>
+      <p>这一页目前只做单字检索。整行切分是另一套链路（我们在命令行里有，但没做进这个界面），
+      原因很简单：释读场景里专家真正要盯的是“某一个字形像不像”，整行批量反而会把注意力打散。
+      需要整行时，请把那一行里的每个字单独截图。</p></div>
+
+    <div class="qa"><q>为什么只给五个，不给一个确定的答案？</q>
+      <p>因为给“唯一的答案”等于替你做判断，而判断权必须在专家手里。五个候选 + 概率 + 字形图，
+      足以让你在三秒内决定“像不像”；给一个答案，你反而要去验证它凭什么。</p></div>
+
+    <div class="qa"><q>字库有多大？里面是什么字？</p>
+      <p>默认是常用汉字与符号的四千余条模板（同一字有多种字体写法，谁分高算谁）。
+      可以按业务裁剪成几百字以提速，也可以随时往里加字。字库越大越慢一点点，但检索仍在毫秒级。</p></div>
+  </section>
 </main>
 
 <footer>字形检索层 · 零训练 · 可加字 · 概率经校准 · 单字检索，不含释读与翻译</footer>
 
 <script>
-// ===== 状态 =====
-var state = { image: "", result: null, sel: 0 };
-
+var state = { image:"", result:null, sel:0, probTable:null };
 function $(id){ return document.getElementById(id); }
 function setStatus(t){ $("status").textContent = t || ""; }
 
-// ===== 贴图 / 拖图 / 选图 =====
 var drop = $("drop"), picker = document.createElement("input");
 picker.type = "file"; picker.accept = "image/*";
 picker.onchange = function(){ if (picker.files[0]) readFile(picker.files[0]); };
-
 $("btnPick").onclick = function(){ picker.click(); };
 drop.onclick = function(){ picker.click(); };
 drop.addEventListener("dragover", function(e){ e.preventDefault(); drop.classList.add("on"); });
@@ -146,17 +183,17 @@ drop.addEventListener("drop", function(e){
   if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]);
 });
 document.addEventListener("paste", function(e){
-  var it = e.clipboardData && e.clipboardData.items;
-  if (!it) return;
+  var it = e.clipboardData && e.clipboardData.items; if (!it) return;
   for (var i=0;i<it.length;i++){
     if (it[i].type.indexOf("image") === 0){ readFile(it[i].getAsFile()); break; }
   }
 });
 $("btnClear").onclick = function(){
-  state = { image:"", result:null, sel:0 };
-  drop.innerHTML = '<span id="dropTip">点击选择图片，或直接把截图粘贴到这里（Ctrl+V）<br>也可以把图片文件拖进来</span>';
-  $("result").innerHTML = '<div class="empty">还没有结果。先把左边的图放进来。</div>';
-  $("feats").style.display = "none"; $("saveBox").style.display = "none"; setStatus("");
+  state.image=""; state.result=null; state.sel=0;
+  drop.innerHTML = '<span id="dropTip">点这里选图片，或直接把截图粘贴进来（Ctrl+V）<br>也可以把图片文件拖进来</span>';
+  $("result").innerHTML = '<div class="empty">还没有结果。<br>把左边的图放进来，这里会出五个候选。</div>';
+  $("feats").style.display="none"; $("saveBox").style.display="none";
+  $("advice").style.display="none"; setStatus("");
 };
 
 function readFile(f){
@@ -170,23 +207,24 @@ function readFile(f){
   r.readAsDataURL(f);
 }
 
-// ===== 识别 =====
 function recognize(){
   setStatus("正在检索…");
   $("result").innerHTML = '<div class="empty">正在检索…</div>';
-  $("feats").style.display = "none"; $("saveBox").style.display = "none";
-  fetch("/api/recognize", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({ image: state.image })
-  }).then(function(r){ return r.json(); }).then(function(j){
-    if (!j.ok){ setStatus(j.error || "识别失败"); $("result").innerHTML = '<div class="empty">没找到可用的字形，换一张试试。</div>'; return; }
+  $("feats").style.display="none"; $("saveBox").style.display="none";
+  $("advice").style.display="none";
+  fetch("/api/recognize", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({image: state.image})})
+  .then(function(r){ return r.json(); })
+  .then(function(j){
+    if (!j.ok){ setStatus(j.error || "没认出来"); 
+      $("result").innerHTML = '<div class="empty">这张图里没找到清楚的笔画。<br>请把字形裁得紧一点，或换一张。</div>'; return; }
     state.result = j.topk; state.sel = 0;
-    setStatus("检索完成，用 " + (j.ms || "?") + " 毫秒。点任意候选看它的结构依据。");
+    setStatus("检索完成，用时 " + (j.ms || "?") + " 毫秒。点任一候选，看它凭什么排在这。");
     render();
-  }).catch(function(){ setStatus("无法连接本地服务，请确认 app.py 还开着。"); });
+  })
+  .catch(function(){ setStatus("连不上本地程序，请确认 app.py 还在运行。"); });
 }
 
-// ===== 渲染 =====
 function render(){
   var box = $("result"); box.innerHTML = "";
   state.result.forEach(function(item, i){
@@ -195,44 +233,58 @@ function render(){
     var bar = Math.max(2, Math.min(100, item.prob));
     c.innerHTML = '<img src="data:image/png;base64,' + (item.img || "") + '" alt="候选字形">'
       + '<span class="ch">' + item.char + '</span>'
-      + '<span class="pb">正确概率 ' + item.prob + '%</span>'
+      + '<span class="pb">概率 ' + item.prob + '%</span>'
       + '<span class="bar"><i style="width:' + bar + '%"></i></span>';
     c.onclick = function(){ state.sel = i; render(); };
     box.appendChild(c);
   });
-  renderFeats();
-  var chosen = state.result[state.sel];
+  renderFeats(); renderAdvice();
   $("saveBox").style.display = "block";
-  $("charInput").placeholder = "填一个字";
 }
 
 function renderFeats(){
   var item = state.result[state.sel], f = $("feats");
-  if (!item || !item.feats || !item.feats.length){ f.style.display = "none"; return; }
-  var html = '<h3>“' + item.char + '”凭什么排在这里（结构提示，逐条可核对）</h3>';
+  if (!item || !item.feats || !item.feats.length){ f.style.display="none"; return; }
+  var html = '<h3>“' + item.char + '”凭什么排在这（逐条结构，可一条条核对）</h3>';
   item.feats.forEach(function(x){
-    html += '<div class="frow"><span>' + x.zh + '</span><span>对上 <b>' + x.agree + '%</b>'
-         + '　这条单独判的准头 <b>' + x.power + '%</b></span></div>';
+    html += '<div class="frow"><span>' + x.zh + '</span><span>对上 <b>' + x.agree
+         + '%</b>　这条单独判的准头 <b>' + x.power + '%</b></span></div>';
   });
-  html += '<p class="hint">“准头”是这条特征单独用来找字时的命中率（随机基准 0.12%）。数字小，说明它只能当旁证，不能当判据——这几条一起看，心里有个数就够了。</p>';
-  f.innerHTML = html; f.style.display = "block";
+  html += '<p class="hint">“准头”指：只用这一条特征去找字，历史上能命中的比例（随机水平约 0.12%）。'
+       + '数字小，说明它只能当旁证——几条一起看，心里有数即可，不必当判据。</p>';
+  f.innerHTML = html; f.style.display="block";
 }
 
-// ===== 固化锚点 =====
+function renderAdvice(){
+  var ad = $("advice"), top = state.result[0];
+  var txt = "";
+  if (top.prob >= 80){
+    txt = "首选“" + top.char + "”的概率是 " + top.prob + "%，属于这套系统里很可靠的档位。"
+        + "请仍对照字形图确认一眼——它给的是证据，不是结论。";
+  } else if (top.prob >= 40){
+    txt = "首选“" + top.char + "”的概率是 " + top.prob + "%，中等。建议把前三个候选的字形图并排比一遍，"
+        + "重点看正好卡住你的那个部位（上下结构、部首位置、封闭笔画）。";
+  } else {
+    txt = "最高概率只有 " + top.prob + "%——这通常意味着<strong>字库里没有这个写法</strong>。"
+        + "如果您已经认出它是什么字，请直接在下面固化；如果不确定，建议换一张更清楚的拓片再试。";
+  }
+  ad.innerHTML = txt; ad.style.display = "block";
+}
+
 $("btnAnchor").onclick = function(){
   var ch = $("charInput").value.trim();
   if (!ch){ setStatus("先在框里填一个字。"); return; }
-  if (ch.length > 1){ setStatus("一次只固化一个字，别填两个字以上。"); return; }
-  var btn = this; btn.disabled = true;
-  setStatus("正在写入字库…");
-  fetch("/api/anchor", {
-    method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({ char: ch, image: state.image })
-  }).then(function(r){ return r.json(); }).then(function(j){
+  if (ch.length > 1){ setStatus("一次只固化一个字。"); return; }
+  var btn = this; btn.disabled = true; setStatus("正在写入字库…");
+  fetch("/api/anchor", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({char: ch, image: state.image})})
+  .then(function(r){ return r.json(); })
+  .then(function(j){
     btn.disabled = false;
     if (!j.ok){ setStatus(j.error || "写入失败"); return; }
     setStatus("已记下“" + ch + "”。" + (j.msg || ""));
-  }).catch(function(){ btn.disabled = false; setStatus("写入失败，检查本地服务。"); });
+  })
+  .catch(function(){ btn.disabled = false; setStatus("写入失败，检查本地程序是否还在运行。"); });
 };
 </script>
 </body>

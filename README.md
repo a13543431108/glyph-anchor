@@ -113,3 +113,9 @@ MIT，见 `LICENSE`。训练权重与个人样本库不在授权范围内。
 | `GET /workbench` | 工作台页面 |
 | `POST /api/recognize` | `{image}` → `{ok, text, topk[], query_img, ms}` |
 | `POST /api/anchor` | `{char, image}` → 存为个人模板并后台重建 |
+
+## 给不想碰命令行的人：双击 `启动.bat`
+
+第一次双击：自动建环境、装依赖（约 3~5 分钟）；之后每次双击约 10 秒就开。
+浏览器会自动打开工作台；没自动开就手动访问 `http://127.0.0.1:5000/workbench`。
+关掉那个黑窗口即停止，不占后台。
