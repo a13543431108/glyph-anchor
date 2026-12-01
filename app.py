@@ -6,7 +6,7 @@ import numpy as np
 import base64
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont
-import os, webbrowser, threading, time, string, traceback
+import os, webbrowser, threading, time, string, traceback, json
 
 from train import GenerativeRetrievalOCR, FONT_PATHS
 
@@ -317,6 +317,55 @@ def cos_of(vec_w, grid_feat, vecs=None, pca=None, basis=None):
 _TINY = {'ready': False, 'model': None, 'vecs': None, 'pca': None, 'basis': None, 'chars': None, 'aspect': None}
 _TINY_LOCK = threading.Lock()
 
+# ===== 白盒证据层：每个候选给「校准过的概率 + 图库字形图」 =====
+# prob 不是原始余弦，而是把余弦映射成"在这个数据集上答对的频率"（docs/prob_table.json，
+# 由 scripts/prob_table.py 在 HUST-OBC 上实测生成）。没有表就退回保守线性近似并自报未校准。
+_PROB_TABLE = None
+for _p in (os.path.join(CACHE_DIR, "docs", "prob_table.json"), "prob_table.json"):
+    if os.path.exists(_p):
+        try:
+            _PROB_TABLE = json.load(open(_p, encoding="utf-8"))
+            print("📊 概率校准表已加载：%s（%d 个分箱）" % (_p, len(_PROB_TABLE["bins"])))
+            break
+        except Exception as e:
+            print("概率表读取失败：", e)
+_PROB_X = _PROB_Y = None
+if _PROB_TABLE:
+    _PROB_X = np.array([(b[0] + b[1]) / 2 for b in _PROB_TABLE["bins"]])
+    _PROB_Y = np.array([b[3] / 100.0 for b in _PROB_TABLE["bins"]])
+
+def prob_of(cos):
+    """余弦 -> 答对概率（0~1）。表内插值，表外取端点。"""
+    if _PROB_X is None:
+        return float(max(0.0, min(0.95, (cos - 0.55) / 0.40 * 0.9)))   # 未校准的粗估
+    return float(np.interp(cos, _PROB_X, _PROB_Y))
+
+_GLYPH_FONT = None
+def glyph_png_b64(ch):
+    """渲染这个字的「图库那一张图」，直接给专家看结构（白底黑字 PNG）。"""
+    global _GLYPH_FONT
+    try:
+        if _GLYPH_FONT is None:
+            _GLYPH_FONT = ImageFont.truetype(FONT_PATHS[0], int(128 * 0.7))
+        g = render_glyph(ch, _GLYPH_FONT)
+        if g is None:
+            return None
+        ok, buf = cv2.imencode(".png", g)
+        return base64.b64encode(buf.tobytes()).decode() if ok else None
+    except Exception:
+        return None
+
+def pack_candidates(chars, scores, coss):
+    """统一的候选包：char / 排序分 / 校准概率 / 图库图。四样齐了专家才看得懂"凭什么"。"""
+    out = []
+    for i, ch in enumerate(chars):
+        c = float(coss[i]) if coss is not None else float(scores[i])
+        out.append({"char": ch,
+                    "score": round(float(c), 3),      # 真实余弦，别再用融合分充数
+                    "prob": round(prob_of(c) * 100, 1),
+                    "img": glyph_png_b64(ch)})
+    return out
+
 def ensure_tiny():
     """懒加载小字权重 + 小字字库；失败返回 False（回退主链路）"""
     if _TINY['ready']:
@@ -528,6 +577,9 @@ HTML_PAGE = """
         .topk-btn { display: inline-block; margin: 5px 8px; font-weight: bold; font-size: 20px; padding: 5px 15px; border-radius: 6px; border: 1px solid #bdc3c7; background: #fff; color: #2c3e50; cursor: pointer; transition: all 0.2s; }
         .topk-btn:hover { background: #3498db; color: white; border-color: #3498db; }
         .score { color: #e67e22; font-size: 12px; }
+        .glyph { display: block; width: 56px; height: 56px; margin: 0 auto 2px; image-rendering: -webkit-optimize-contrast; }
+        .gch { display: block; text-align: center; line-height: 1.1; }
+        .topk-btn { text-align: center; vertical-align: top; }
         .topk-btn:hover .score { color: #f1c40f; }
         .buttons { margin-top: 20px; }
         .buttons button { font-size: 18px; padding: 10px 20px; margin: 0 10px; cursor: pointer; border-radius: 5px; border: none; color: white; }
@@ -641,7 +693,9 @@ HTML_PAGE = """
                         const btn = document.createElement('span');
                         btn.className = 'topk-btn';
                         if(index === 0) btn.style.borderColor = '#e67e22';
-                        btn.innerHTML = `${item.char} <span class="score">${(item.score*100).toFixed(1)}%</span>`;
+                        btn.innerHTML = `<img class="glyph" src="data:image/png;base64,${item.img}">`
+                                      + `<span class="gch">${item.char}</span>`
+                                      + `<span class="score">${item.prob}%</span>`;
                         btn.onclick = () => { resultText.value = item.char; };
                         topkList.appendChild(btn);
                     });
@@ -693,11 +747,9 @@ def predict_canvas(img_np):
     cs = cos_of(vec, grid)[0]
     topk_scores, topk_indices = torch.topk(s, 5)
 
-    topk_res = []
-    for i in range(5):
-        idx = topk_indices[i].item()
-        topk_res.append({"char": TEMPLATE_CHARS[idx],
-                         "score": float(cs[idx])})       # 显示真实余弦，不再用 sigmoid 虚标
+    topk_res = pack_candidates([TEMPLATE_CHARS[i.item()] for i in topk_indices],
+                               [float(s[i]) for i in topk_indices],
+                               [float(cs[i]) for i in topk_indices])
     return topk_res[0]["char"], topk_res
 
 def _runs(profile):
@@ -931,8 +983,9 @@ def predict():
                     qasp = torch.tensor([float(bw) / max(1, bh)], device=device)
                     topk_scores, topk_idx = torch.topk(score_templates(vec, grid, V, Pc, B, qasp, At)[0], 5)
                     cs = cos_of(vec, grid, V, Pc, B)[0]
-                    res = [{"char": C[i.item()], "score": float(cs[i])}
-                           for i in topk_idx]
+                    res = pack_candidates([C[i.item()] for i in topk_idx],
+                                          [float(topk_scores[j]) for j in range(len(topk_idx))],
+                                          [float(cs[i]) for i in topk_idx])
                     return jsonify({'text': res[0]["char"], 'topk': res, 'debug_image_base64': None})
 
         # 分行：以"行首框的纵向中心"为锚，容差按字高而不是按框高（碎小框不会把行切歪）
@@ -1017,10 +1070,17 @@ def predict():
             recognized_text += ch
             if i in line_breaks: recognized_text += "\n"
 
+        # 逐字证据：每个字带「框 / 真实余弦 / 校准概率」，下游想画什么都能画
+        char_detail = [{"char": chars_out[i], "box": [int(v) for v in valid_boxes[i]],
+                        "cos": round(float(cos_out[i]), 3),
+                        "prob": round(prob_of(float(cos_out[i])) * 100, 1)}
+                       for i in range(len(chars_out))]
+
         _, buffer = cv2.imencode('.png', debug_img)
         debug_base64 = base64.b64encode(buffer).decode('utf-8')
-        
-        return jsonify({'text': recognized_text.strip(), 'debug_image_base64': f'data:image/png;base64,{debug_base64}'})
+
+        return jsonify({'text': recognized_text.strip(), 'chars': char_detail,
+                        'debug_image_base64': f'data:image/png;base64,{debug_base64}'})
     except Exception as e:
         traceback.print_exc()
         return jsonify({'error': str(e)}), 500
