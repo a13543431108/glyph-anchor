@@ -83,6 +83,14 @@
   #toast.err{background:#fdeeec;border:1px solid #efc2ba;color:#8f2d22;}
   #toast.warn{background:#fdf7e8;border:1px solid #ecd9a8;color:#7a5d14;}
   #toast.info{background:#eef3f9;border:1px solid #c6d6e6;color:#2a4a68;}
+  .modebar{display:flex;gap:14px;align-items:center;flex-wrap:wrap;background:#fff;
+    border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-top:18px;}
+  .modebar b{font-size:15px;}
+  .switch{display:flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;}
+  .switch button{border:none;border-radius:0;font-size:15px;padding:9px 16px;background:#fff;}
+  .switch button.on{background:var(--accent);color:#fff;}
+  .switch button.on:hover{color:#fff;}
+  #libState{font-size:14px;color:var(--sub);}
 </style>
 </head>
 <body>
@@ -94,12 +102,22 @@
 <main>
   <p class="intro">贴一个字形，系统从字库里找出<strong>最像的五个字</strong>，并告诉你
   <strong>每个有多大概率是对的</strong>、<strong>它凭哪几条结构对上的</strong>。
-  它<strong>不会</strong>替你下结论——判断由你做，它只把证据摆齐。</p>
+  它<strong>不会</strong>替你下结论——判断由你做，它只把证据摆齐。<br>
+  字库有两个：<strong>现代字体</strong>（印刷、手写）和<strong>甲骨字形</strong>（包里自带 1241 个字、2482 张真拓片，不用训练）。</p>
 
   <div class="flow">
     <div><b>第一步 · 把字形放进来</b><span>点左边的框选图片，或直接 Ctrl+V 粘贴截图。</span></div>
     <div><b>第二步 · 比较五个候选</b><span>看概率、看字形图，点一下可以看它凭什么排在这。</span></div>
     <div><b>第三步 · 认出来了就固化</b><span>填上这个字，点“固化”，以后它就认得这种写法。</span></div>
+  </div>
+
+  <div class="modebar">
+    <b>这次查哪个字库：</b>
+    <div class="switch">
+      <button id="modeFont">现代字体（印刷/手写）</button>
+      <button id="modeOracle">甲骨字形（包里自带）</button>
+    </div>
+    <span id="libState"></span>
   </div>
 
   <div class="grid">
@@ -154,7 +172,7 @@
       <p>我们专门测过这件事：拿字库里<strong>根本没有</strong>的字去试，相似度会掉到 0.66 附近，概率只有 16.8%。
       换句话说，不认识的时候它会给出很低的数，不会硬编一个高分。</p></div>
 
-    <div class="qa"><q>我的拓片图片会不会被传到网上？</p>
+    <div class="qa"><q>我的拓片图片会不会被传到网上？</q>
       <p>不会。所有计算都在这台电脑上完成，程序不联网、不调用任何云端服务。你可以直接断网使用。</p></div>
 
     <div class="qa"><q>能不能一次贴一整行，或者一批文件？</q>
@@ -166,9 +184,17 @@
       <p>因为给“唯一的答案”等于替你做判断，而判断权必须在专家手里。五个候选 + 概率 + 字形图，
       足以让你在三秒内决定“像不像”；给一个答案，你反而要去验证它凭什么。</p></div>
 
-    <div class="qa"><q>字库有多大？里面是什么字？</p>
-      <p>默认是常用汉字与符号的四千余条模板（同一字有多种字体写法，谁分高算谁）。
-      可以按业务裁剪成几百字以提速，也可以随时往里加字。字库越大越慢一点点，但检索仍在毫秒级。</p></div>
+    <div class="qa"><q>字库有多大？里面是什么字？</q>
+      <p>两个库，点上面切换：<br>
+      · <b>现代字体库</b>：常用汉字与符号四千余条模板（同一字有多种字体写法，谁分高算谁）。<br>
+      · <b>甲骨字形库</b>（<strong>包里自带，不用再训练</strong>）：取自公开甲骨数据集 HUST-OBC，
+      1241 个字、2482 张真甲骨字形拓片，每类 2 张作参照。第一次切过去会花半分钟左右建索引，之后启动只要几秒。<br>
+      两个库都可以随时固化加字。字库越大越慢一点点，但检索仍在几十毫秒级。</p></div>
+
+    <div class="qa"><q>甲骨字库的准确率是多少？</q>
+      <p>拿 42 张字库内有、但<strong>没进过库</strong>的甲骨字形去查：首选就对 <b>42.9%</b>，前五里有 <b>69.0%</b>，
+      单张约 42 毫秒。这个数字是“每类只给 2 张参照、零训练”的成绩；把库里没有的写法固化进去，同类写法就会明显往上走。
+      请把它当“缩小搜索范围”的助手，不要当判据。</p></div>
   </section>
 </main>
 
@@ -176,9 +202,33 @@
 <div id="toast"></div>
 
 <script>
-var state = { image:"", result:null, sel:0, probTable:null };
+var state = { image:"", result:null, sel:0, mode:"font" };
+try { state.mode = localStorage.getItem("glyphMode") || "font"; } catch(e){}
 function $(id){ return document.getElementById(id); }
 function setStatus(t){ $("status").textContent = t || ""; }
+
+function applyMode(){
+  $("modeFont").className = state.mode === "font" ? "on" : "";
+  $("modeOracle").className = state.mode === "oracle" ? "on" : "";
+  try { localStorage.setItem("glyphMode", state.mode); } catch(e){}
+  if (state.mode === "oracle"){
+    $("libState").textContent = "甲骨字库：检查中…";
+    warmOracle();
+  } else {
+    $("libState").textContent = "";
+  }
+}
+function warmOracle(){
+  fetch("/api/library?mode=oracle&warm=1").then(function(r){ return r.json(); })
+  .then(function(j){
+    if (j.busy){ $("libState").textContent = "甲骨字库首次加载：建索引中（约半分钟，只做一次）…"; setTimeout(warmOracle, 1500); return; }
+    if (j.ready) { $("libState").textContent = "甲骨字库就绪：" + j.rows + " 条字形（1241 类）"; }
+    else { $("libState").textContent = "甲骨字库不可用（包里缺 oracle_lib 目录）"; }
+  }).catch(function(){ $("libState").textContent = "连不上本地程序"; });
+}
+$("modeFont").onclick = function(){ state.mode = "font"; applyMode(); if (state.image) recognize(); };
+$("modeOracle").onclick = function(){ state.mode = "oracle"; applyMode(); if (state.image) recognize(); };
+applyMode();
 
 var drop = $("drop"), picker = document.createElement("input");
 picker.type = "file"; picker.accept = "image/*";
@@ -222,7 +272,7 @@ function recognize(){
   $("feats").style.display="none"; $("saveBox").style.display="none";
   $("advice").style.display="none";
   fetch("/api/recognize", {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({image: state.image})})
+    body: JSON.stringify({image: state.image, mode: state.mode})})
   .then(function(r){ return r.json(); })
   .then(function(j){
     if (!j.ok){ setStatus(j.error || "没认出来"); 
@@ -288,7 +338,7 @@ $("btnAnchor").onclick = function(){
   toast("正在写入「" + ch + "」…", "info");
   setStatus("正在写入字库…");
   fetch("/api/anchor", {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({char: ch, image: state.image})})
+    body: JSON.stringify({char: ch, image: state.image, mode: state.mode})})
   .then(function(r){ return r.json(); })
   .then(function(j){
     if (!j.ok){ btn.disabled=false; btn.textContent="固化进字库";
@@ -307,7 +357,7 @@ function pollLibrary(ch, btn){
   var tries = 0;
   var timer = setInterval(function(){
     tries++;
-    fetch("/api/library").then(function(r){ return r.json(); }).then(function(j){
+    fetch("/api/library?mode=" + state.mode).then(function(r){ return r.json(); }).then(function(j){
       if (j.busy) { return; }
       clearInterval(timer);
       btn.disabled = false; btn.textContent = "固化进字库";
@@ -335,3 +385,4 @@ function toast(msg, kind){
 </script>
 </body>
 </html>
+

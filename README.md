@@ -86,6 +86,7 @@ export_onnx.py   导出 ONNX + INT8 量化（69.5MB → 18.3MB）
 learn_char.py    加字工具（样本写入 personal_templates/）
 make_charset.py  字库裁剪工具
 docs/            基准原始数据（ours / paddle 的 JSON）与三张实测图
+oracle_lib/      甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集，见其中 README.txt）
 ```
 
 ## 已知边界
@@ -104,15 +105,21 @@ MIT，见 `LICENSE`。训练权重与个人样本库不在授权范围内。
 
 三步：贴图 → 看五个候选（字形图 + 字 + 概率 + 结构提示）→ 认出来就填字点“固化”。
 
-页面不出现任何术语，只有"正确概率""对上多少""这条单独判的准头"。固化即写入 `personal_templates/`，后台重建字库约十秒，之后同种写法会排到第一。
+页面顶部可切换**查哪个字库**：
+
+- **现代字体（印刷 / 手写）**：4216 条字体模板，日常汉字用这个。
+- **甲骨字形（包里自带）**：`oracle_lib/` 里 1241 个字、2482 张 HUST-OBC 真实拓片，每类 2 张作参照。第一次切过去建索引约 30 秒（之后走缓存几秒），**不需要再训练**。42 张“库内有但没进过库”的甲骨实测：Top-1 42.9%、Top-5 69.0%、单张约 42 ms。
+
+页面不出现任何术语，只有"正确概率""对上多少""这条单独判的准头"。固化即写入 `personal_templates/`（甲骨模式下写入 `oracle_lib/`），后台重建字库约十秒，之后同种写法会排到第一。
 
 接口（供二次开发）：
 
 | 路由 | 作用 |
 |---|---|
 | `GET /workbench` | 工作台页面 |
-| `POST /api/recognize` | `{image}` → `{ok, text, topk[], query_img, ms}` |
-| `POST /api/anchor` | `{char, image}` → 存为个人模板并后台重建 |
+| `POST /api/recognize` | `{image, mode?}` → `{ok, text, topk[], query_img, ms}`，`mode` 取 `font`（默认）/ `oracle` |
+| `POST /api/anchor` | `{char, image, mode?}` → 存为模板并后台重建 |
+| `GET /api/library?mode=&warm=` | 字库重建状态与条数；`warm=1` 会在后台开始建甲骨索引 |
 
 ## 给不想碰命令行的人：双击 `启动.bat`
 

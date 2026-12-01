@@ -155,16 +155,19 @@ if os.path.exists(CHARSET_FILE):
     except Exception as e:
         print("custom_chars.txt 读取失败，用全字库：", e)
 
-def _cache_key(tag, extra=""):
+def _cache_key(tag, extra="", pdir=None, fonts=True):
     """字库指纹：字集 + 字体文件 + 个人模板 +（可选）权重身份，任一处变了就重建"""
     import hashlib
     h = hashlib.md5()
-    h.update("|".join(SEARCH_CHARS).encode("utf-8"))
+    h.update(("fonts=%d|" % (1 if fonts else 0)).encode("utf-8"))
+    if fonts:
+        h.update("|".join(SEARCH_CHARS).encode("utf-8"))
     h.update(("|%s|%s|%s|%s|%s" % (tag, CACHE_VERSION, "h" if LIB_HALF else "f", BACKEND, extra)).encode("utf-8"))
-    for f in (FONT_PATHS[0],) + tuple(UI_FONTS):
-        if os.path.exists(f):
-            h.update(("|%s:%d" % (os.path.basename(f), os.path.getmtime(f))).encode("utf-8"))
-    pdir = os.path.join(CACHE_DIR, "personal_templates")
+    if fonts:
+        for f in (FONT_PATHS[0],) + tuple(UI_FONTS):
+            if os.path.exists(f):
+                h.update(("|%s:%d" % (os.path.basename(f), os.path.getmtime(f))).encode("utf-8"))
+    pdir = pdir or os.path.join(CACHE_DIR, "personal_templates")
     if os.path.isdir(pdir):
         for fn in sorted(os.listdir(pdir)):
             p = os.path.join(pdir, fn)
@@ -178,9 +181,9 @@ def _aspect_of(canvas):
         return 1.0
     return float((xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1))
 
-def build_template_library(mdl=None, tag="", extra_key=""):
+def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True):
     cpath = os.path.join(CACHE_DIR, "templates_cache_%s.pt" % (tag or "main"))
-    key = _cache_key(tag, extra_key)
+    key = _cache_key(tag, extra_key, pdir=pdir, fonts=fonts)
     if os.path.exists(cpath):
         try:
             obj = torch.load(cpath, map_location="cpu", weights_only=False)
@@ -199,14 +202,14 @@ def build_template_library(mdl=None, tag="", extra_key=""):
         except Exception:
             print("字库缓存读取失败，重建")
 
-    print(f"正在构建双通道字库 ({len(SEARCH_CHARS)}字){'[' + tag + ']' if tag else ''}...")
+    print(f"正在构建双通道字库 ({len(SEARCH_CHARS) if fonts else 0}字){'[' + tag + ']' if tag else ''}...")
     font = ImageFont.truetype(FONT_PATHS[0], int(128 * 0.7))
     ui_fonts = []
     for p in UI_FONTS:
         if os.path.exists(p):
             ui_fonts.append((p.split("/")[-1], ImageFont.truetype(p, int(128 * 0.7))))
     imgs, chars_list = [], []
-    for char in SEARCH_CHARS:
+    for char in (SEARCH_CHARS if fonts else []):
         g = render_glyph(char, font)
         if g is None:
             continue
@@ -226,12 +229,16 @@ def build_template_library(mdl=None, tag="", extra_key=""):
         v, g = forward_dual(t, mdl)
         Ws.append(v.cpu())
         Gs.append(g.cpu())
-    W = torch.cat(Ws)
-    G = torch.cat(Gs)
+    if not Ws:                       # 纯图像字库：先放一个占位，最后会被个人模板替换掉
+        W = torch.zeros((0, 512))
+        G = torch.zeros((0, 32768))
+    else:
+        W = torch.cat(Ws)
+        G = torch.cat(Gs)
     asps = [_aspect_of(im) for im in imgs]
 
-    # ===== 个人模板：personal_templates/ 下每张 PNG 以字命名（大.png / 大_1.png …）=====
-    pdir = os.path.join(CACHE_DIR, "personal_templates")
+    # ===== 个人模板 / 图像字库：目录下每张 PNG 以字命名（大.png / 大_1.png / 宿_0550.png …）=====
+    pdir = pdir or os.path.join(CACHE_DIR, "personal_templates")
     n_ps = 0
     pch = []
     if os.path.isdir(pdir):
@@ -256,6 +263,9 @@ def build_template_library(mdl=None, tag="", extra_key=""):
             n_ps = len(pim)
             print(f"个人模板 {n_ps} 张（{', '.join(pch[:8])}{'…' if len(pch) > 8 else ''}）已并入字库")
     chars_list = list(chars_list) + list(pch) if n_ps else chars_list
+    if len(chars_list) == 0:
+        print("⚠️ 字库为空：既没有字体模板，也没有图像模板")
+        return None
 
     torch.manual_seed(0)
     _, _, V = torch.pca_lowrank(G.to(device), q=560, niter=3)
@@ -295,6 +305,42 @@ for _i, _c in enumerate(TEMPLATE_CHARS):
     CHAR_IDX.setdefault(_c, []).append(_i)
 UPPER_SET = set(string.ascii_uppercase)
 print(f"字库指纹构建完成！（W 通道 + 网格 PCA 通道，打分 {W_WEIGHT}/{G_WEIGHT} 融合）")
+
+# ===== 甲骨字形库：包内自带 oracle_lib/，首次切换时建索引（不是训练）=====
+ORACLE_DIR = os.path.join(CACHE_DIR, 'oracle_lib')
+_ORACLE = {'ready': False, 'vecs': None, 'pca': None, 'basis': None,
+           'chars': None, 'aspect': None}
+_ORACLE_LOCK = threading.Lock()
+
+
+def oracle_available():
+    return os.path.isdir(ORACLE_DIR) and any(
+        f.lower().endswith(('.png', '.jpg', '.bmp')) for f in os.listdir(ORACLE_DIR))
+
+
+def ensure_oracle():
+    """把 oracle_lib/ 里的甲骨字形建成检索索引（约 1~3 分钟，只做一次）"""
+    if _ORACLE['ready']:
+        return True
+    if not oracle_available():
+        return False
+    with _ORACLE_LOCK:
+        if _ORACLE['ready']:
+            return True
+        try:
+            t0 = time.time()
+            print("🦴 首次加载甲骨字形库（只建索引，不训练）…")
+            res = build_template_library(model, tag="甲骨", fonts=False, pdir=ORACLE_DIR)
+            if res is None:
+                return False
+            V, P, B, C, As = res
+            _ORACLE.update({'ready': True, 'vecs': V.to(device), 'pca': P.to(device),
+                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device)})
+            print("✅ 甲骨字形库就绪：%d 条模板，用时 %.1fs" % (len(C), time.time() - t0))
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
 
 def score_templates(vec_w, grid_feat, vecs=None, pca=None, basis=None, asp=None, asp_t=None, k=None):
     """双通道融合分数：0.8*标准化(W余弦) + 0.2*标准化(网格PCA余弦)，每个样本内部标准化
@@ -408,21 +454,29 @@ def glyph_png_b64(ch):
     except Exception:
         return None
 
-def pack_candidates(chars, scores, coss, qimg=None):
+def pack_candidates(chars, scores, coss, qimg=None, img_fn=None):
     """统一的候选包：char / 余弦 / 校准概率 / 图库图 / 结构特征逐条对照。
-    这四样齐了专家才看得懂"凭什么"，也才有资格说这是候选而不是结论。"""
+    这四样齐了专家才看得懂"凭什么"，也才有资格说这是候选而不是结论。
+    img_fn：甲骨模式下用来取"字库里那张甲骨图"，不传则渲染字体字形。"""
     out = []
     for i, ch in enumerate(chars):
         c = float(coss[i]) if coss is not None else float(scores[i])
-        g = glyph_render(ch)
+        img_arr = None
+        if img_fn is not None:
+            try:
+                img_arr = img_fn(ch)
+            except Exception:
+                img_arr = None
+        g = img_arr if img_arr is not None else glyph_render(ch)
         ev, cons = (None, None)
         if qimg is not None and g is not None:
-            # render_glyph 是白底黑字，描述子吃的是黑底白字，必须翻一次
+            # g 是白底黑字，描述子吃的是黑底白字，必须翻一次
             ev, cons = feat_evidence(qimg, (255 - g).astype(np.uint8))
         item = {"char": ch,
                 "score": round(c, 3),      # 真实余弦，别再用融合分充数
                 "prob": round(prob_of(c) * 100, 1),
-                "img": glyph_png_b64(ch)}
+                "img": (base64.b64encode(cv2.imencode('.png', g)[1].tobytes()).decode()
+                        if img_arr is not None else glyph_png_b64(ch))}
         if ev is not None:
             item["feats"] = ev          # 只给逐条提示，不给合成一致度（实测会误导：龍认成靛也有 91%）
         out.append(item)
@@ -1162,60 +1216,108 @@ _LIB_STATE = {"busy": False, "ok": None, "rows": 0, "msg": "", "ts": 0.0}
 _LIB_LOCK = threading.Lock()
 
 
-def _reload_library():
-    """个人模板变了就重建字库（约十秒），重建期间旧字库继续对外服务。
+_ORACLE_STATE = {"busy": False, "ok": None, "rows": 0, "msg": ""}
+_ORACLE_FILE_IDX = None
+
+
+def oracle_img(ch):
+    """甲骨模式：取这类字在 oracle_lib 里的一张原图（白底黑字）"""
+    global _ORACLE_FILE_IDX
+    if _ORACLE_FILE_IDX is None:
+        idx = {}
+        if os.path.isdir(ORACLE_DIR):
+            for fn in sorted(os.listdir(ORACLE_DIR)):
+                if fn.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp')):
+                    idx.setdefault(fn.split("_")[0], os.path.join(ORACLE_DIR, fn))
+        _ORACLE_FILE_IDX = idx
+    p = _ORACLE_FILE_IDX.get(ch)
+    if not p:
+        return None
+    im = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if im is None:
+        return None
+    return im if im.mean() >= 127 else (255 - im)
+
+
+def _reload_library(kind="font"):
+    """模板变了就重建字库，重建期间旧字库继续对外服务。
     重建失败或两条通道行数不一致时，一律不换，保住可用状态。"""
-    global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT
-    with _LIB_LOCK:
-        _LIB_STATE.update({"busy": True, "ok": None, "msg": "正在重建字库"})
+    global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT, CHAR_IDX
+    global _ORACLE_FILE_IDX
+    lock = _LIB_LOCK if kind == "font" else _ORACLE_LOCK
+    state = _LIB_STATE if kind == "font" else _ORACLE_STATE
+    tag = "主" if kind == "font" else "甲骨"
+    with lock:
+        state.update({"busy": True, "ok": None, "msg": "正在重建字库"})
         try:
             for attempt in (1, 2):
-                res = build_template_library(model, tag="主")
+                if kind == "font":
+                    res = build_template_library(model, tag=tag)
+                else:
+                    res = build_template_library(model, tag=tag, fonts=False, pdir=ORACLE_DIR)
                 if res is not None:
                     V, P, B, C, As = res
                     if len(C) == V.shape[0] == P.shape[0]:
-                        TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
-                        PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
-                        TEMPLATE_CHARS = C
-                        global CHAR_IDX
-                        CHAR_IDX = {}
-                        for _i, _c in enumerate(C):
-                            CHAR_IDX.setdefault(_c, []).append(_i)
-                        _LIB_STATE.update({"busy": False, "ok": True, "rows": len(C),
-                                           "msg": "字库已更新（%d 条）" % len(C), "ts": time.time()})
-                        print("♻️ 字库已重建（%d 条模板），新固化的字已生效" % len(C))
+                        if kind == "font":
+                            TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
+                            PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
+                            TEMPLATE_CHARS = C
+                            CHAR_IDX = {}
+                            for _i, _c in enumerate(C):
+                                CHAR_IDX.setdefault(_c, []).append(_i)
+                        else:
+                            _ORACLE.update({'ready': True, 'vecs': V.to(device), 'pca': P.to(device),
+                                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device)})
+                            _ORACLE_FILE_IDX = None
+                        state.update({"busy": False, "ok": True, "rows": len(C),
+                                      "msg": "字库已更新（%d 条）" % len(C)})
+                        print("♻️ 字库已重建[%s]（%d 条模板）" % (kind, len(C)))
                         return True
-                # 行数不一致：通常是缓存文件被写坏，删掉缓存再重建一次
-                cpath = os.path.join(CACHE_DIR, "templates_cache_主.pt")
+                cpath = os.path.join(CACHE_DIR, "templates_cache_%s.pt" % tag)
                 try:
                     if os.path.exists(cpath):
                         os.remove(cpath)
                         print("缓存不一致，已删除并重试一次")
                 except Exception:
                     pass
-            _LIB_STATE.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库",
-                               "ts": time.time()})
-            print("⚠️ 字库重建失败，保持原字库")
+            state.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库"})
             return False
         except Exception:
             traceback.print_exc()
-            _LIB_STATE.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库"})
+            state.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库"})
             return False
 
 
 @app.route('/api/library', methods=['GET'])
 def api_library():
     """工作台轮询：字库是否重建完成、现在有多少条模板"""
-    return jsonify({"busy": _LIB_STATE["busy"], "ok": _LIB_STATE["ok"],
-                    "rows": _LIB_STATE["rows"] or (len(TEMPLATE_CHARS) if TEMPLATE_CHARS else 0),
-                    "msg": _LIB_STATE["msg"]})
+    mode = request.args.get("mode", "font")
+    st = _LIB_STATE if mode == "font" else _ORACLE_STATE
+    if mode == "oracle" and request.args.get("warm") == "1" and not _ORACLE['ready'] and not st["busy"]:
+        # 页面刚切到甲骨库：后台开始建索引，前端轮询拿进度
+        st.update({"busy": True, "ok": None, "msg": "首次加载甲骨字库，正在建索引（只做一次）"})
+        threading.Thread(target=_reload_library, args=("oracle",), daemon=True).start()
+    rows = st["rows"]
+    if mode == "font":
+        rows = rows or (len(TEMPLATE_CHARS) if TEMPLATE_CHARS else 0)
+    else:
+        rows = rows or (len(_ORACLE['chars']) if _ORACLE['chars'] else 0)
+    return jsonify({"busy": st["busy"], "ok": st["ok"], "rows": rows, "msg": st["msg"],
+                    "ready": bool(_ORACLE['ready'])})
 
 
 @app.route('/api/recognize', methods=['POST'])
 def api_recognize():
-    """工作台用：一张图（只含一个字形）-> Top-5（字 + 图库图 + 概率 + 特征提示）"""
+    """工作台用：一张图（只含一个字形）-> Top-5（字 + 图库图 + 概率 + 特征提示）
+    mode=font（现代字体库，默认）| mode=oracle（甲骨字形库）"""
     try:
         t0 = time.time()
+        mode = (request.json.get("mode") or "font").lower()
+        if mode == "oracle":
+            if not oracle_available():
+                return jsonify({'ok': False, 'error': '包里没有 oracle_lib 甲骨字形目录'})
+            if not ensure_oracle():
+                return jsonify({'ok': False, 'error': '甲骨字库还没来得及建好，稍等再试'})
         img_data = request.json['image'].split(',')[1]
         img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
         np_img = np.array(img, np.uint8)
@@ -1232,14 +1334,23 @@ def api_recognize():
         qasp = float(w) / max(1, h)
         t = torch.tensor(cv_.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(device)
         vec, grid = forward_dual(t)
-        s = score_templates(vec, grid, asp=torch.tensor([qasp], dtype=torch.float32, device=device))[0]
-        cs = cos_of(vec, grid)[0]
+        if mode == "oracle":
+            V, Pc, B, C, At = (_ORACLE['vecs'], _ORACLE['pca'], _ORACLE['basis'],
+                               _ORACLE['chars'], _ORACLE['aspect'])
+            imfn = oracle_img
+        else:
+            V, Pc, B, C, At = (TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS,
+                               TEMPLATE_CHARS, TEMPLATE_ASPECT)
+            imfn = None
+        s = score_templates(vec, grid, V, Pc, B,
+                            asp=torch.tensor([qasp], dtype=torch.float32, device=device), asp_t=At)[0]
+        cs = cos_of(vec, grid, V, Pc, B)[0]
         tk_s, tk_i = torch.topk(s, 5)
-        res = pack_candidates([TEMPLATE_CHARS[i.item()] for i in tk_i],
+        res = pack_candidates([C[i.item()] for i in tk_i],
                               [float(tk_s[j]) for j in range(len(tk_i))],
-                              [float(cs[i]) for i in tk_i], qimg=cv_)
+                              [float(cs[i]) for i in tk_i], qimg=cv_, img_fn=imfn)
         _, qb = cv2.imencode('.png', (255 - cv_).astype(np.uint8))
-        return jsonify({'ok': True, 'text': res[0]['char'], 'topk': res,
+        return jsonify({'ok': True, 'text': res[0]['char'], 'topk': res, 'mode': mode,
                         'query_img': base64.b64encode(qb.tobytes()).decode(),
                         'ms': round((time.time() - t0) * 1000, 1)})
     except Exception as e:
@@ -1249,9 +1360,10 @@ def api_recognize():
 
 @app.route('/api/anchor', methods=['POST'])
 def api_anchor():
-    """工作台用：专家确认了字形归属 -> 存成个人模板（库内即时生效，不用重训）"""
+    """工作台用：专家确认了字形归属 -> 存成模板（库内即时生效，不用重训）"""
     try:
         ch = (request.json.get('char') or '').strip()
+        mode = (request.json.get("mode") or "font").lower()
         if len(ch) != 1:
             return jsonify({'ok': False, 'error': '请只填一个字'})
         img_data = request.json['image'].split(',')[1]
@@ -1264,16 +1376,16 @@ def api_anchor():
             return jsonify({'ok': False, 'error': '这张图里没找到笔画'})
         x, y, w, h = cv2.boundingRect(coords)
         sample = np_img[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2]
-        pdir = os.path.join(CACHE_DIR, 'personal_templates')
+        pdir = ORACLE_DIR if mode == "oracle" else os.path.join(CACHE_DIR, 'personal_templates')
         os.makedirs(pdir, exist_ok=True)
         n = 1
         while os.path.exists(os.path.join(pdir, "%s_%d.png" % (ch, n))):
             n += 1
         path = os.path.join(pdir, "%s_%d.png" % (ch, n))
         cv2.imencode('.png', sample)[1].tofile(path)     # 中文路径用 tofile，别用 imwrite
-        threading.Thread(target=_reload_library, daemon=True).start()
-        return jsonify({'ok': True, 'file': os.path.basename(path),
-                        'msg': '字库正在后台重建，约十秒后这个字就会参与检索。'})
+        threading.Thread(target=_reload_library, args=(mode,), daemon=True).start()
+        return jsonify({'ok': True, 'file': os.path.basename(path), 'mode': mode,
+                        'msg': '字库正在后台重建，完成后这个字就参与检索了。'})
     except Exception as e:
         traceback.print_exc()
         return jsonify({'ok': False, 'error': str(e)})
