@@ -340,14 +340,53 @@ def prob_of(cos):
         return float(max(0.0, min(0.95, (cos - 0.55) / 0.40 * 0.9)))   # 未校准的粗估
     return float(np.interp(cos, _PROB_X, _PROB_Y))
 
+_FEAT_TABLE = None
+_FT_MU = _FT_SD = None
+try:
+    from features import describe as _describe_glyph, KEYS as _FKEYS
+    for _p in (os.path.join(CACHE_DIR, "docs", "feature_power.json"), "feature_power.json"):
+        if os.path.exists(_p):
+            _FEAT_TABLE = json.load(open(_p, encoding="utf-8"))
+            _FT_MU = np.array(_FEAT_TABLE["mu"], np.float32)
+            _FT_SD = np.array([s if s > 1e-6 else 1.0 for s in _FEAT_TABLE["sd"]], np.float32)
+            print("🔍 结构特征表已加载：%s（%d 条）" % (_p, len(_FEAT_TABLE["features"])))
+            break
+except Exception as _e:
+    print("结构特征不可用（不影响识别）：", _e)
+    _describe_glyph = None
+_FEAT_USE = []
+if _FEAT_TABLE:
+    # 只用有一点点判别力的特征做佐证，噪声特征不参与
+    _FEAT_USE = [i for i, f in enumerate(_FEAT_TABLE["features"]) if f["power"] >= 0.4]
+
+def feat_evidence(qimg, cimg, k=6):
+    """查询 vs 候选的结构特征逐条对照：一致度 + 这条特征本身的可信度。"""
+    if _describe_glyph is None or not _FEAT_USE:
+        return None, None
+    try:
+        qd = _describe_glyph(qimg); cd_ = _describe_glyph(cimg)
+        zq = (np.array([qd[_FKEYS[i]] for i in _FEAT_USE], np.float32) - _FT_MU[_FEAT_USE]) / _FT_SD[_FEAT_USE]
+        zc = (np.array([cd_[_FKEYS[i]] for i in _FEAT_USE], np.float32) - _FT_MU[_FEAT_USE]) / _FT_SD[_FEAT_USE]
+        ag = np.exp(-0.5 * (zq - zc) ** 2)
+        order = np.argsort(-np.array([_FEAT_TABLE["features"][i]["power"] for i in _FEAT_USE]))
+        ev = [{"zh": _FEAT_TABLE["features"][_FEAT_USE[j]]["zh"],
+               "agree": int(round(float(ag[j]) * 100)),
+               "power": _FEAT_TABLE["features"][_FEAT_USE[j]]["power"]} for j in order[:k]]
+        return ev, int(round(float(ag.mean()) * 100))
+    except Exception:
+        return None, None
+
 _GLYPH_FONT = None
+def glyph_render(ch):
+    global _GLYPH_FONT
+    if _GLYPH_FONT is None:
+        _GLYPH_FONT = ImageFont.truetype(FONT_PATHS[0], int(128 * 0.7))
+    return render_glyph(ch, _GLYPH_FONT)
+
 def glyph_png_b64(ch):
     """渲染这个字的「图库那一张图」，直接给专家看结构（白底黑字 PNG）。"""
-    global _GLYPH_FONT
     try:
-        if _GLYPH_FONT is None:
-            _GLYPH_FONT = ImageFont.truetype(FONT_PATHS[0], int(128 * 0.7))
-        g = render_glyph(ch, _GLYPH_FONT)
+        g = glyph_render(ch)
         if g is None:
             return None
         ok, buf = cv2.imencode(".png", g)
@@ -355,15 +394,25 @@ def glyph_png_b64(ch):
     except Exception:
         return None
 
-def pack_candidates(chars, scores, coss):
-    """统一的候选包：char / 排序分 / 校准概率 / 图库图。四样齐了专家才看得懂"凭什么"。"""
+def pack_candidates(chars, scores, coss, qimg=None):
+    """统一的候选包：char / 余弦 / 校准概率 / 图库图 / 结构特征逐条对照。
+    这四样齐了专家才看得懂"凭什么"，也才有资格说这是候选而不是结论。"""
     out = []
     for i, ch in enumerate(chars):
         c = float(coss[i]) if coss is not None else float(scores[i])
-        out.append({"char": ch,
-                    "score": round(float(c), 3),      # 真实余弦，别再用融合分充数
-                    "prob": round(prob_of(c) * 100, 1),
-                    "img": glyph_png_b64(ch)})
+        g = glyph_render(ch)
+        ev, cons = (None, None)
+        if qimg is not None and g is not None:
+            # render_glyph 是白底黑字，描述子吃的是黑底白字，必须翻一次
+            ev, cons = feat_evidence(qimg, (255 - g).astype(np.uint8))
+        item = {"char": ch,
+                "score": round(c, 3),      # 真实余弦，别再用融合分充数
+                "prob": round(prob_of(c) * 100, 1),
+                "img": glyph_png_b64(ch)}
+        if ev is not None:
+            item["feats"] = ev
+            item["consistency"] = cons
+        out.append(item)
     return out
 
 def ensure_tiny():
@@ -749,7 +798,8 @@ def predict_canvas(img_np):
 
     topk_res = pack_candidates([TEMPLATE_CHARS[i.item()] for i in topk_indices],
                                [float(s[i]) for i in topk_indices],
-                               [float(cs[i]) for i in topk_indices])
+                               [float(cs[i]) for i in topk_indices],
+                               qimg=img_np)
     return topk_res[0]["char"], topk_res
 
 def _runs(profile):
@@ -985,7 +1035,8 @@ def predict():
                     cs = cos_of(vec, grid, V, Pc, B)[0]
                     res = pack_candidates([C[i.item()] for i in topk_idx],
                                           [float(topk_scores[j]) for j in range(len(topk_idx))],
-                                          [float(cs[i]) for i in topk_idx])
+                                          [float(cs[i]) for i in topk_idx],
+                                          qimg=cv_)
                     return jsonify({'text': res[0]["char"], 'topk': res, 'debug_image_base64': None})
 
         # 分行：以"行首框的纵向中心"为锚，容差按字高而不是按框高（碎小框不会把行切歪）
