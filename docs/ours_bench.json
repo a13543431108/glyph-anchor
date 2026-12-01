@@ -1,0 +1,19 @@
+{
+ "load_s": 0.3722267150878906,
+ "rss_gpu_after_load_mb": 741.343232,
+ "vram_alloc_mb": 0.0,
+ "vram_reserved_mb": 0.0,
+ "vram_smi_mb": "92",
+ "line14_ms": 330.7258000022557,
+ "line14_txt": "多宇截图粘贴（Ctrl+V）",
+ "line30_ms": 255.3671999994549,
+ "line30_txt": "今天天气不错出去玩〗巴手写识别淮确率很高了天地玄黄宇宙洪荒\n，",
+ "rss_after_lines_mb": 1294.29504,
+ "tiny_first_load_s": null,
+ "rss_after_tiny_mb": 1294.29504,
+ "vram_after_tiny_mb": 0.0,
+ "char15_ms": 28.78190000046743,
+ "char15_txt": "使",
+ "canvas_ms": 16.722300000765244,
+ "rss_final_mb": 1294.430208
+}

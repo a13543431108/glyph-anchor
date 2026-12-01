@@ -1,0 +1,1035 @@
+from flask import Flask, request, jsonify
+import torch
+import torch.nn.functional as F
+import cv2
+import numpy as np
+import base64
+from io import BytesIO
+from PIL import Image, ImageDraw, ImageFont
+import os, webbrowser, threading, time, string, traceback
+
+from train import GenerativeRetrievalOCR, FONT_PATHS
+
+app = Flask(__name__)
+# 后端：torch（GPU/CPU 原生）| onnx（fp32 ONNX）| onnx8（MatMul 量化 INT8，体积 69→19MB 且更快）
+BACKEND = os.environ.get("OCR_BACKEND", "torch").lower()
+_FORCE_CPU = os.environ.get("OCR_DEVICE", "").lower() == "cpu" or BACKEND.startswith("onnx")
+device = torch.device("cuda" if (torch.cuda.is_available() and not _FORCE_CPU) else "cpu")
+# 半精度只用在 GPU：CPU 的 fp16 矩阵乘反而慢。OCR_FP16=0 可关。
+USE_FP16 = (device.type == "cuda") and os.environ.get("OCR_FP16", "1") != "0"
+
+class OnnxNet:
+    """ONNX 后端：接口对齐 torch 模型（返回 512 维嵌入 + 32768 维网格特征）"""
+    def __init__(self, pth):
+        import onnxruntime as ort
+        base = os.path.splitext(os.path.abspath(pth))[0]
+        prefs = [base + ".onnx"] if BACKEND == "onnx" else [base + "_int8m.onnx", base + "_int8.onnx", base + ".onnx"]
+        path = next((p for p in prefs if os.path.exists(p)), None)
+        if path is None:
+            raise FileNotFoundError("找不到 ONNX 权重（先跑 export_onnx.py）: " + base)
+        so = ort.SessionOptions(); so.intra_op_num_threads = 4; so.inter_op_num_threads = 1
+        self.sess = ort.InferenceSession(path, so, providers=["CPUExecutionProvider"])
+        print(f"🔧 ONNX 后端：{os.path.basename(path)}")
+
+    def run_np(self, x):
+        return self.sess.run(None, {"x": x.astype(np.float32)})
+
+def load_model(path):
+    if BACKEND.startswith("onnx"):
+        return OnnxNet(path)
+    m = GenerativeRetrievalOCR().to(device)
+    try:
+        sd = torch.load(path, map_location=device)
+    except RuntimeError:                     # 权重是在 CUDA 上存的，换到纯 CPU 机器要先落到 cpu
+        sd = torch.load(path, map_location="cpu")
+    sd = {k: v for k, v in sd.items() if not k.startswith("localization.")}  # 旧权重里的 STN 参数已废弃
+    m.load_state_dict(sd, strict=True)
+    m.eval()
+    if USE_FP16:
+        m.half()                             # 显存/带宽减半，输出再转回 float32 打分
+    return m
+
+# 大字/手写/画板用 HWDB 手写微调权重（书写者无关 Top1 78.6%）
+MODEL_PATH = 'model_hw2.pth' if os.path.exists('model_hw2.pth') else 'model.pth'
+# 极小字（<26px）单独走小字专用权重，避免小字训练把大字/楷体细笔画压平
+# OCR_TINY_MODEL=model_tiny_crisp.pth 可以临时换用实验权重（字库缓存会跟着失效重建）
+TINY_MODEL_PATH = (os.environ.get("OCR_TINY_MODEL")
+                   or ('model_tiny.pth' if os.path.exists('model_tiny.pth') else None))
+
+# 打分权重：微调后 W 通道成为主力（实测 0.8/0.2 最优）
+W_WEIGHT = 0.8
+G_WEIGHT = 0.2
+TINY_PX = 26          # 字框最长边 ≤ 此值视为"极小字"，切到小字专用权重/字库
+ASP_K = 0.25          # 宽高比先验强度（分数量级约 0.1~0.2，够翻掉 l/1 这类同形窄字）
+ASP_DEAD = 0.25       # 宽高比差异小于此值不做惩罚（全角/半角同形的情况识别不了，别硬压）
+PREUP_MIN = 18        # 整行字高低于此值：先把整张图放大再做切分（切分比识别更怕小）
+PREUP_TARGET = 28     # 放大后目标字高（px）
+
+# 1. 加载模型与字库
+model = load_model(MODEL_PATH)
+print(f"====== 纯净特征直查引擎加载成功！设备: {device} 权重: {MODEL_PATH} ======")
+
+# 标点与符号：GB2312 的符号区(0xA1)不在 176~214 行里，必须单独补
+PUNCT_EXTRA = ("（），。、：；！？《》〈〉“”‘’【】〖〗〔〕…—·～％＃＠＆＊＋－＝／＜＞［］｛｝｜"
+               + string.punctuation)
+
+def get_all_chars_for_search():
+    chars = set()
+    for high in range(176, 215):
+        for low in range(161, 255):
+            try: chars.add(bytes([high, low]).decode('gb2312'))
+            except: pass
+    for c in string.ascii_letters + string.digits + PUNCT_EXTRA:
+        if c.strip(): chars.add(c)
+    return sorted(list(chars))
+
+# 非汉字字符额外用"界面常用字体"再渲染一遍：截图里多半是微软雅黑，黑体模板对不上
+UI_FONTS = ["C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/arial.ttf"]
+LATIN_SET = set(string.ascii_letters + string.digits + PUNCT_EXTRA)
+
+SEARCH_CHARS = get_all_chars_for_search()
+
+# ================= 双通道字库：W 嵌入 + 8×8 网格(PCA-512) =================
+_HOOK = {}
+
+def _capture_grid(module, inputs):
+    _HOOK["grid"] = inputs[0]
+
+def forward_dual(batch, mdl=None):
+    """一次前向同时拿到 512 维嵌入 和 32768 维(8×8×256×2)网格特征；统一以 float32 返回"""
+    m = mdl or model
+    if isinstance(m, OnnxNet):                      # ONNX 后端：走 ORT，回来仍旧是 torch 张量好打分
+        v, g = m.run_np(batch.detach().cpu().numpy())
+        return torch.from_numpy(v), torch.from_numpy(g)
+    _HOOK.clear()
+    h = m.embedding.register_forward_pre_hook(_capture_grid)
+    try:
+        x = batch.to(device)
+        if next(m.parameters()).dtype == torch.float16:
+            x = x.half()
+        with torch.no_grad():
+            vec, _ = m(x)
+    finally:
+        h.remove()
+    return vec.float(), _HOOK["grid"].float()
+
+def normalize_glyph(white_uint8):
+    """白底黑字 -> 黑底白字、墨迹裁切、最长边=100、居中 128（模板与查询共用同一套）"""
+    coords = cv2.findNonZero((white_uint8 < 200).astype(np.uint8))
+    if coords is None:
+        return np.zeros((128, 128), np.float32)
+    x, y, w, h = cv2.boundingRect(coords)
+    crop = (255 - white_uint8[y:y+h, x:x+w]).astype(np.float32) / 255.0
+    sc = 100.0 / max(w, h)
+    crop = cv2.resize(crop, (max(1, int(w * sc)), max(1, int(h * sc)),), interpolation=cv2.INTER_AREA)
+    out = np.zeros((128, 128), np.float32)
+    y0, x0 = (128 - crop.shape[0]) // 2, (128 - crop.shape[1]) // 2
+    out[y0:y0+crop.shape[0], x0:x0+crop.shape[1]] = crop
+    return out
+
+def render_glyph(char, font):
+    img = Image.new('L', (128, 128), color=255)
+    draw = ImageDraw.Draw(img)
+    bbox = draw.textbbox((0, 0), char, font=font)
+    w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    if w <= 0 or h <= 0:
+        return None
+    draw.text(((128 - w) / 2 - bbox[0], (128 - h) / 2 - bbox[1]), char, font=font, fill=0)
+    return np.array(img)
+
+CACHE_VERSION = "v4"          # 改字库构成/字体/打分口径就加一，旧缓存自动作废
+LIB_HALF = os.environ.get("OCR_LIB_HALF", "1") != "0"   # 字库是否按 fp16 存（省一半磁盘，10px 档可能有极小影响）
+CASE_PRIOR = os.environ.get("OCR_CASE_PRIOR", "1") != "0"   # 字母串里的大小写先验
+CACHE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# ===== 字库裁剪：custom_chars.txt 存在时只保留其中列出的字（ASCII/数字/标点始终保留）=====
+CHARSET_FILE = os.path.join(CACHE_DIR, "custom_chars.txt")
+if os.path.exists(CHARSET_FILE):
+    try:
+        with open(CHARSET_FILE, encoding="utf-8") as _f:
+            keep = {c for c in _f.read() if not c.isspace()}
+        keep |= {c for c in string.ascii_letters + string.digits + PUNCT_EXTRA if c.strip()}
+        full = len(SEARCH_CHARS)
+        SEARCH_CHARS = [c for c in SEARCH_CHARS if c in keep]
+        print(f"📚 custom_chars.txt 生效：{full} 字 → {len(SEARCH_CHARS)} 字")
+    except Exception as e:
+        print("custom_chars.txt 读取失败，用全字库：", e)
+
+def _cache_key(tag, extra=""):
+    """字库指纹：字集 + 字体文件 + 个人模板 +（可选）权重身份，任一处变了就重建"""
+    import hashlib
+    h = hashlib.md5()
+    h.update("|".join(SEARCH_CHARS).encode("utf-8"))
+    h.update(("|%s|%s|%s|%s|%s" % (tag, CACHE_VERSION, "h" if LIB_HALF else "f", BACKEND, extra)).encode("utf-8"))
+    for f in (FONT_PATHS[0],) + tuple(UI_FONTS):
+        if os.path.exists(f):
+            h.update(("|%s:%d" % (os.path.basename(f), os.path.getmtime(f))).encode("utf-8"))
+    pdir = os.path.join(CACHE_DIR, "personal_templates")
+    if os.path.isdir(pdir):
+        for fn in sorted(os.listdir(pdir)):
+            p = os.path.join(pdir, fn)
+            h.update(("|%s:%d" % (fn, os.path.getsize(p))).encode("utf-8"))
+    return h.hexdigest()[:16]
+
+def _aspect_of(canvas):
+    """墨迹宽高比：半角 + 和全角 ＋ 在归一化后都是"方块"外的比例差异，靠它区分"""
+    ys, xs = np.nonzero(canvas > 0.02)
+    if xs.size == 0:
+        return 1.0
+    return float((xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1))
+
+def build_template_library(mdl=None, tag="", extra_key=""):
+    cpath = os.path.join(CACHE_DIR, "templates_cache_%s.pt" % (tag or "main"))
+    key = _cache_key(tag, extra_key)
+    if os.path.exists(cpath):
+        try:
+            obj = torch.load(cpath, map_location="cpu", weights_only=False)
+            if obj.get("key") == key:
+                print(f"⚡ 字库缓存命中{'[' + tag + ']' if tag else ''}：{tuple(obj['W'].shape)}")
+                return (obj["W"].float(), obj["PCA"].float(), obj["basis"].float(),
+                        obj["chars"], obj["aspect"])
+            print("字库缓存指纹不符（字体/个人模板有更新），重建")
+        except Exception:
+            print("字库缓存读取失败，重建")
+
+    print(f"正在构建双通道字库 ({len(SEARCH_CHARS)}字){'[' + tag + ']' if tag else ''}...")
+    font = ImageFont.truetype(FONT_PATHS[0], int(128 * 0.7))
+    ui_fonts = []
+    for p in UI_FONTS:
+        if os.path.exists(p):
+            ui_fonts.append((p.split("/")[-1], ImageFont.truetype(p, int(128 * 0.7))))
+    imgs, chars_list = [], []
+    for char in SEARCH_CHARS:
+        g = render_glyph(char, font)
+        if g is None:
+            continue
+        imgs.append(normalize_glyph(g))
+        chars_list.append(char)
+        # 字母/数字/符号：每个再用界面字体渲染一次（同一字在字库里有多条模板，谁分高算谁）
+        if char in LATIN_SET:
+            for _, fi in ui_fonts:
+                gj = render_glyph(char, fi)
+                if gj is not None:
+                    imgs.append(normalize_glyph(gj))
+                    chars_list.append(char)
+
+    Ws, Gs = [], []
+    for i in range(0, len(imgs), 192):
+        t = torch.tensor(np.stack(imgs[i:i+192]))[:, None].to(device)
+        v, g = forward_dual(t, mdl)
+        Ws.append(v.cpu())
+        Gs.append(g.cpu())
+    W = torch.cat(Ws)
+    G = torch.cat(Gs)
+    asps = [_aspect_of(im) for im in imgs]
+
+    # ===== 个人模板：personal_templates/ 下每张 PNG 以字命名（大.png / 大_1.png …）=====
+    pdir = os.path.join(CACHE_DIR, "personal_templates")
+    n_ps = 0
+    pch = []
+    if os.path.isdir(pdir):
+        pf, pch, pim = [], [], []
+        for fn in sorted(os.listdir(pdir)):
+            if not fn.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")): continue
+            ch = fn.split(".")[0].split("_")[0]
+            p = os.path.join(pdir, fn)
+            im = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if im is None: continue
+            if im.mean() < 127:      # 黑底白字 -> 转成白底黑字
+                im = 255 - im
+            pf.append(p); pch.append(ch); pim.append(normalize_glyph(im))
+        if pim:
+            pv, pg = [], []
+            for i in range(0, len(pim), 192):
+                v, g = forward_dual(torch.tensor(np.stack(pim[i:i+192]))[:, None].to(device), mdl)
+                pv.append(v.cpu()); pg.append(g.cpu())
+            W = torch.cat([W, torch.cat(pv)])
+            G = torch.cat([G, torch.cat(pg)])
+            asps += [_aspect_of(im) for im in pim]
+            n_ps = len(pim)
+            print(f"个人模板 {n_ps} 张（{', '.join(pch[:8])}{'…' if len(pch) > 8 else ''}）已并入字库")
+    chars_list = list(chars_list) + list(pch) if n_ps else chars_list
+
+    torch.manual_seed(0)
+    _, _, V = torch.pca_lowrank(G.to(device), q=560, niter=3)
+    basis = V[:, :512].contiguous()
+    Ps = []
+    for i in range(0, len(G), 512):
+        Ps.append(F.normalize(G[i:i+512].to(device) @ basis, p=2, dim=1).cpu())
+    PCA = torch.cat(Ps)
+
+    # 统一按 fp16 精度落地（再转回 float32 使用）：这样"现建"和"读缓存"两条路径的打分逐位一致
+    Wn = F.normalize(W, p=2, dim=1)
+    if LIB_HALF:
+        Wn = Wn.half().float(); PCA = PCA.half().float(); basis = basis.half().float()
+    asp_t = torch.tensor(asps, dtype=torch.float32)
+    try:
+        # 缓存用 fp16 存：161MB -> 约 80MB，读回来再转 float32 参与打分
+        store = (lambda t: t.half()) if LIB_HALF else (lambda t: t)
+        torch.save({"key": key, "W": store(Wn), "PCA": store(PCA), "basis": store(basis),
+                    "chars": chars_list, "aspect": asp_t}, cpath)
+        print(f"💾 字库已缓存到 {os.path.basename(cpath)}")
+    except Exception as e:
+        print("字库缓存写入失败（不影响使用）:", e)
+
+    print(f"双通道就绪{'[' + tag + ']' if tag else ''}：W={tuple(Wn.shape)}  PCA={tuple(PCA.shape)}  基矩阵={basis.numel()*basis.element_size()/1e6:.0f}MB")
+    return Wn, PCA, basis, chars_list, asp_t
+
+TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT = build_template_library(model, tag="主")
+TEMPLATE_VECS = TEMPLATE_VECS.to(device)
+TEMPLATE_PCA = TEMPLATE_PCA.to(device)
+PCA_BASIS = PCA_BASIS.to(device)
+TEMPLATE_ASPECT = TEMPLATE_ASPECT.to(device)
+CHAR_IDX = {}
+for _i, _c in enumerate(TEMPLATE_CHARS):
+    CHAR_IDX.setdefault(_c, []).append(_i)
+UPPER_SET = set(string.ascii_uppercase)
+print(f"字库指纹构建完成！（W 通道 + 网格 PCA 通道，打分 {W_WEIGHT}/{G_WEIGHT} 融合）")
+
+def score_templates(vec_w, grid_feat, vecs=None, pca=None, basis=None, asp=None, asp_t=None, k=None):
+    """双通道融合分数：0.8*标准化(W余弦) + 0.2*标准化(网格PCA余弦)，每个样本内部标准化
+    asp/asp_t 给了就再加一条"墨迹宽高比"先验：半角 + 与全角 ＋ 这类同形异宽的模板才分得开"""
+    V = TEMPLATE_VECS if vecs is None else vecs
+    Pc = TEMPLATE_PCA if pca is None else pca
+    B = PCA_BASIS if basis is None else basis
+    cw = vec_w @ V.T
+    cp = F.normalize(grid_feat @ B, p=2, dim=1) @ Pc.T
+    zc = lambda x: (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-8)
+    s = W_WEIGHT * zc(cw) + G_WEIGHT * zc(cp)
+    T = TEMPLATE_ASPECT if asp_t is None else asp_t
+    if asp is not None and T is not None:
+        ratio = (asp.reshape(-1, 1) / T.reshape(1, -1)).clamp(min=1e-3)
+        # 死区 0.25：半角 + 与全角 ＋ 这种"同形"其实切不平，硬压只会把 ；/; 这类压错
+        s = s - (ASP_K if k is None else k) * (ratio.log().abs() - ASP_DEAD).clamp(min=0.0, max=1.2)
+    return s
+
+
+def cos_of(vec_w, grid_feat, vecs=None, pca=None, basis=None):
+    """真实相似度（0~1），用于界面显示：0.9 以上是可靠命中，0.6 左右基本是硬猜"""
+    V = TEMPLATE_VECS if vecs is None else vecs
+    Pc = TEMPLATE_PCA if pca is None else pca
+    B = PCA_BASIS if basis is None else basis
+    cw = vec_w @ V.T
+    cp = F.normalize(grid_feat @ B, p=2, dim=1) @ Pc.T
+    return W_WEIGHT * cw + G_WEIGHT * cp
+
+# ===== 极小字专用字库：首次遇到小字才加载，不拖慢常规启动 =====
+_TINY = {'ready': False, 'model': None, 'vecs': None, 'pca': None, 'basis': None, 'chars': None, 'aspect': None}
+_TINY_LOCK = threading.Lock()
+
+def ensure_tiny():
+    """懒加载小字权重 + 小字字库；失败返回 False（回退主链路）"""
+    if _TINY['ready']:
+        return True
+    if not TINY_MODEL_PATH:
+        return False
+    with _TINY_LOCK:
+        if _TINY['ready']:
+            return True
+        try:
+            t0 = time.time()
+            print("🐜 首次遇到极小字，加载小字专用权重与字库…")
+            tm = load_model(TINY_MODEL_PATH)
+            vecs, pca, basis, chars, asp = build_template_library(
+                tm, tag="小字", extra_key="%s:%d" % (os.path.basename(TINY_MODEL_PATH),
+                                                    int(os.path.getmtime(TINY_MODEL_PATH))))
+            vecs, pca, basis, asp = vecs.to(device), pca.to(device), basis.to(device), asp.to(device)
+            _TINY.update({'ready': True, 'model': tm, 'vecs': vecs, 'pca': pca,
+                          'basis': basis, 'chars': chars, 'aspect': asp})
+            print(f"✅ 小字链路就绪（{time.time()-t0:.1f}s）")
+            return True
+        except Exception:
+            traceback.print_exc()
+            return False
+
+def _is_crisp(im):
+    """截图/位图字 vs 照片字：前者像素几乎都在两端（黑或白），后者有大量灰度过渡。
+    截图字放大时必须用最近邻，插值+模糊会把它抹成灰团，实测 10~15px 掉 10 个点。"""
+    if im.size == 0:
+        return False
+    v = im.ravel()
+    hist = np.bincount(v.astype(np.uint8), minlength=256).astype(np.float32)
+    extreme = (hist[:26].sum() + hist[230:].sum()) / max(1.0, hist.sum())
+    return extreme >= 0.85
+
+def photo_char_canvas(crop_black_bg):
+    """真实照片/截图单字 -> 128 画布（黑底白字）
+    截图（位图）走最近邻保形，照片走超分+轻模糊；两者都不丢细笔灰度"""
+    if crop_black_bg.size == 0:
+        return None
+    h, w = crop_black_bg.shape[:2]
+    im = crop_black_bg
+    sigma = 1.0
+    # 试过"位图保形放大"（最近邻、不模糊）：10~12px 单点有 +5 个点，但做成规则后与现役互有胜负（噪声级），
+    # 且 15px 会掉 15 个点，故默认关闭，留 OCR_CANVAS_NEAREST=1 供以后和"位图模板"一起用
+    crisp = os.environ.get("OCR_CANVAS_NEAREST", "0") == "1"
+    if max(h, w) <= 26:                                 # 极小字（~15px）
+        interp = cv2.INTER_NEAREST if crisp else cv2.INTER_LANCZOS4
+        im = cv2.resize(im, None, fx=6, fy=6, interpolation=interp)
+        sigma = 0.0 if crisp else 0.3
+    elif max(h, w) < 96:                                # 小图先超分，细节才留得住
+        im = cv2.resize(im, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST if crisp else cv2.INTER_CUBIC)
+        if crisp: sigma = 0.0
+    _, b = cv2.threshold(im, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    coords = cv2.findNonZero(b)
+    if coords is None:
+        return None
+    x, y, w2, h2 = cv2.boundingRect(coords)
+    tight = b[y:y+h2, x:x+w2]
+    sc = 100.0 / max(w2, h2)
+    nw, nh = max(1, int(w2 * sc)), max(1, int(h2 * sc))
+    rz = cv2.resize(tight, (nw, nh),
+                    interpolation=cv2.INTER_NEAREST if crisp else cv2.INTER_AREA)
+    cv_ = np.zeros((128, 128), np.uint8)
+    sx, sy = (128 - nw) // 2, (128 - nh) // 2
+    cv_[sy:sy+nh, sx:sx+nw] = rz
+    return cv2.GaussianBlur(cv_, (3, 3), sigma) if sigma > 0 else cv_
+
+
+# ================= 字级切分：连通域按"字尺寸先验"合并 =================
+def _seg_components(ink):
+    n, lab, st, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), 8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if a < 8 or h < 5: continue
+        out.append([x, y, w, h, a])
+    return out
+
+def _seg_merge(ink, comps, L, max_w=1.35, gap_r=0.22, dy_r=0.35):
+    """同一字的多个部件合到一个框里（地=土+也、识=讠+只）。
+    合并是否成立由"识别分"决定：把两块合成一个框，如果它的相似度比单独看任何一块还低，
+    说明这本来就该是两个字符（全角括号+字母就是这种），不并。"""
+    cs = sorted(comps, key=lambda c: c[0])
+    n = len(cs)
+    if n == 0: return []
+    # 一次性把"单块"和"相邻两块"的图都做出来，一次前向拿余弦（比逐对调模型快得多）
+    crops, idx = [], []
+    for i, c in enumerate(cs):
+        crops.append((c[0], c[1], c[2], c[3])); idx.append((i, i))
+    for i in range(n - 1):
+        a, b = cs[i], cs[i + 1]
+        x1 = a[0]; y1 = min(a[1], b[1]); x2 = max(a[0] + a[2], b[0] + b[2]); y2 = max(a[1] + a[3], b[1] + b[3])
+        crops.append((x1, y1, x2 - x1, y2 - y1)); idx.append((i, i + 1))
+    cans = []
+    for (x, y, w, h) in crops:
+        c = photo_char_canvas(ink[y:y+h, x:x+w])
+        cans.append(c if c is not None else np.zeros((128, 128), np.uint8))
+    cosv = []
+    for i in range(0, len(cans), 192):
+        t = torch.tensor(np.stack(cans[i:i+192]).astype(np.float32) / 255.0)[:, None].to(device)
+        qw, qg = forward_dual(t)
+        cosv.append(cos_of(qw, qg).max(1).values.cpu().numpy())
+    cosv = np.concatenate(cosv)
+    sing = cosv[:n]                                   # 单块得分（本图水平基准，字号/字体不同会变）
+    thr = max(0.60, float(np.median(sing)) - 0.06)    # 合并后的分至少要和本图单块水平持平
+    pair_cos = {}
+    for k, (i, j) in enumerate(idx):
+        if j > i:
+            pair_cos[(i, j)] = cosv[k]
+    groups = [[cs[0]]]
+    cur_end = 0
+    for k in range(1, n):
+        c = cs[k]; g = groups[-1]
+        gx1 = min(x for x, y, w, h, a in g); gx2 = max(x + w for x, y, w, h, a in g)
+        gy1 = min(y for x, y, w, h, a in g); gy2 = max(y + h for x, y, w, h, a in g)
+        dx = c[0] - gx2
+        dy = max(0, max(gy1, c[1]) - min(gy2, c[1] + c[3]))
+        nw = max(gx2, c[0] + c[2]) - gx1
+        geo_ok = (dx <= gap_r * L and dy <= dy_r * L and nw <= max_w * L)
+        if geo_ok and len(g) == 1:
+            # 两块合成一个字的相似度，不能比其中任意一块单独看更低
+            # 部件几乎贴着、合起来正好一个字宽 → 基本都是同一字的部首，直接并；
+            # 间隙接近字间距时才交给识别分判断（全角括号/字母就在这里被拦下）
+            if dx <= 0.05 * L and nw <= 1.05 * L:
+                geo_ok = True
+            else:
+                geo_ok = pair_cos.get((cur_end, k), 1.0) >= thr
+        if geo_ok:
+            g.append(c)
+        else:
+            groups.append([c])
+        cur_end = k
+    return [(min(x for x, y, w, h, a in g), min(y for x, y, w, h, a in g),
+             max(x + w for x, y, w, h, a in g) - min(x for x, y, w, h, a in g),
+             max(y + h for x, y, w, h, a in g) - min(y for x, y, w, h, a in g)) for g in groups]
+
+def _seg_split_wide(ink, boxes, L):
+    """两个粘连字（框宽超过 1.65 倍字高）按墨迹最少的列切开"""
+    fin = []
+    for (x, y, w, h) in boxes:
+        while w > 1.65 * L:
+            cols = ink[y:y+h, x:x+w].sum(0).astype(np.float32)
+            lo, hi = int(w * 0.45), max(int(w * 0.85), int(w * 0.45) + 1)
+            cut = lo + int(np.argmin(cols[lo:hi]))
+            if cut <= 2: break
+            fin.append((x, y, cut, h)); x += cut; w -= cut
+        fin.append((x, y, w, h))
+    return fin
+
+def _seg_split_latin(ink, boxes, L):
+    """字母/符号串：块内部件多、每个都窄、整块又矮 -> 部件之间必然隔着空白列，
+    在这里切开才不会伤字（汉字部件里总有宽部件，不会被误切）"""
+    cs = _seg_components(ink)
+    out = []
+    for (x, y, w, h) in boxes:
+        atom = [tuple(c[:4]) for c in cs if c[0] >= x - 1 and c[0] + c[2] <= x + w + 1
+                and c[1] >= y - 2 and c[1] + c[3] <= y + h + 2]
+        narrow = atom and all(a[2] <= 0.9 * a[3] for a in atom)
+        if len(atom) >= 2 and narrow and h <= 0.85 * L:
+            # 合并竖排的"点"（i 的点、！？的点和主体）
+            merged = []
+            for a in sorted(atom, key=lambda c: c[0]):
+                if merged:
+                    p = merged[-1]
+                    ox = min(p[0] + p[2], a[0] + a[2]) - max(p[0], a[0])
+                    gy = max(0, max(p[1], a[1]) - min(p[1] + p[3], a[1] + a[3]))
+                    if ox > 0 and gy <= 0.30 * min(p[3], a[3]) and min(p[3], a[3]) <= 0.45 * max(p[3], a[3]):
+                        merged[-1] = (min(p[0], a[0]), min(p[1], a[1]),
+                                      max(p[0] + p[2], a[0] + a[2]) - min(p[0], a[0]),
+                                      max(p[1] + p[3], a[1] + a[3]) - min(p[1], a[1]))
+                        continue
+                merged.append(a)
+            out.extend(merged)
+        else:
+            out.append((x, y, w, h))
+    return out
+
+def segment_chars(ink):
+    """黑底白字二值图 -> 单字框列表（按行、按列排好）"""
+    comps = _seg_components(ink)
+    if not comps: return []
+    L = float(np.percentile([c[3] for c in comps], 90))     # 字高先验
+    L = max(L, 8.0)
+    boxes = _seg_split_wide(ink, _seg_merge(ink, comps, L), L)
+    boxes = _seg_split_latin(ink, boxes, L)          # 字母/符号串再按空白列细分
+    return boxes
+
+
+# ================= 前端 HTML (保持之前的交互不变) =================
+HTML_PAGE = """
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <title>端到端 OCR 识别系统</title>
+    <style>
+        body { font-family: 'Microsoft YaHei', sans-serif; text-align: center; margin-top: 20px; background-color: #f4f4f9; }
+        .container { display: flex; justify-content: center; gap: 30px; align-items: flex-start; }
+        .panel { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        canvas { border: 2px dashed #ccc; border-radius: 8px; cursor: crosshair; background: #000; }
+        #paste-area { width: 400px; min-height: 200px; border: 2px dashed #3498db; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #7f8c8d; background: #eaf2f8; position: relative;}
+        #paste-area img { max-width: 100%; max-height: 300px; display: none; border-radius: 8px;}
+        #result-container { margin-top: 20px; position: relative; display: inline-block; width: 80%; max-width: 800px;}
+        #result-text { width: 100%; min-height: 80px; font-size: 24px; font-weight: bold; color: #2c3e50; padding: 15px; border: 1px solid #ccc; border-radius: 8px; background: #fff; text-align: left; white-space: pre-wrap; line-height: 1.5; box-sizing: border-box; outline: none; resize: vertical;}
+        #btn-copy { position: absolute; right: 10px; top: 10px; background: #3498db; color: white; border: none; padding: 5px 15px; border-radius: 5px; cursor: pointer; font-size: 14px; }
+        #btn-copy:hover { background: #2980b9; }
+        #topk-container { font-size: 16px; color: #34495e; background: #ecf0f1; padding: 15px; border-radius: 8px; display: inline-block; margin-top: 15px; display: none;}
+        .topk-btn { display: inline-block; margin: 5px 8px; font-weight: bold; font-size: 20px; padding: 5px 15px; border-radius: 6px; border: 1px solid #bdc3c7; background: #fff; color: #2c3e50; cursor: pointer; transition: all 0.2s; }
+        .topk-btn:hover { background: #3498db; color: white; border-color: #3498db; }
+        .score { color: #e67e22; font-size: 12px; }
+        .topk-btn:hover .score { color: #f1c40f; }
+        .buttons { margin-top: 20px; }
+        .buttons button { font-size: 18px; padding: 10px 20px; margin: 0 10px; cursor: pointer; border-radius: 5px; border: none; color: white; }
+        #btn-clear { background-color: #e74c3c; }
+        #btn-recognize { background-color: #3498db; }
+        #btn-recognize-paste { background-color: #27ae60; }
+        .title { font-size: 20px; font-weight: bold; margin-bottom: 10px; color: #2c3e50; }
+        #debug-panel { display: none; margin-top: 20px; }
+        #debug-img { max-width: 800px; border-radius: 8px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+    </style>
+</head>
+<body>
+    <h2>端到端 OCR 识别 (纯净输出版)</h2>
+    <div class="container">
+        <div class="panel">
+            <div class="title">手写板</div>
+            <canvas id="canvas" width="256" height="256"></canvas>
+            <div class="buttons">
+                <button id="btn-clear">清空</button>
+                <button id="btn-recognize">识别画板</button>
+            </div>
+        </div>
+        <div class="panel">
+            <div class="title">多字截图粘贴 (Ctrl+V)</div>
+            <div id="paste-area">
+                <span id="paste-hint">点击这里，粘贴截图</span>
+                <img id="pasted-img" src="" alt="截图预览">
+            </div>
+            <div class="buttons">
+                <button id="btn-recognize-paste">识别截图</button>
+            </div>
+        </div>
+    </div>
+    <div id="result-container">
+        <textarea id="result-text" placeholder="识别结果将在此显示..."></textarea>
+        <button id="btn-copy">复制</button>
+    </div>
+    <div id="topk-container">
+        <span style="font-weight: normal; font-size: 14px; color: #7f8c8d;">备选结果 (点击修改):</span><br>
+        <div id="topk-list" style="margin-top: 10px;"></div>
+    </div>
+    <div id="debug-panel" class="panel">
+        <div class="title" style="color: #e74c3c;">长截图切分透视眼</div>
+        <img id="debug-img" src="">
+    </div>
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let isDrawing = false;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 10; 
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    canvas.addEventListener('mousedown', (e) => { isDrawing = true; ctx.beginPath(); ctx.moveTo(e.offsetX, e.offsetY); });
+    canvas.addEventListener('mousemove', (e) => { if (isDrawing) { ctx.lineTo(e.offsetX, e.offsetY); ctx.stroke(); } });
+    canvas.addEventListener('mouseup', () => { isDrawing = false; });
+    canvas.addEventListener('mouseleave', () => { isDrawing = false; });
+    const pastedImg = document.getElementById('pasted-img');
+    const pasteHint = document.getElementById('paste-hint');
+    const resultText = document.getElementById('result-text');
+    let currentImageBase64 = null;
+    document.addEventListener('paste', function(e) {
+        let items = e.clipboardData.items;
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].type.indexOf('image') !== -1) {
+                let blob = items[i].getAsFile();
+                let reader = new FileReader();
+                reader.onload = function(event) {
+                    currentImageBase64 = event.target.result;
+                    pastedImg.src = currentImageBase64;
+                    pastedImg.style.display = 'block';
+                    pasteHint.style.display = 'none';
+                };
+                reader.readAsDataURL(blob);
+                break;
+            }
+        }
+    });
+    document.getElementById('btn-clear').addEventListener('click', () => {
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        resultText.value = '';
+        document.getElementById('debug-panel').style.display = 'none';
+        document.getElementById('topk-container').style.display = 'none';
+    });
+    document.getElementById('btn-copy').addEventListener('click', () => {
+        if(!resultText.value) return;
+        resultText.select();
+        document.execCommand('copy');
+        const btn = document.getElementById('btn-copy');
+        btn.innerText = '已复制!';
+        setTimeout(() => btn.innerText = '复制', 1500);
+    });
+    async function sendToBackend(dataURL, isCanvas) {
+        resultText.value = '识别中...';
+        document.getElementById('topk-container').style.display = 'none';
+        document.getElementById('debug-panel').style.display = 'none';
+        try {
+            const response = await fetch('/predict', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ image: dataURL, is_canvas: isCanvas })
+            });
+            const data = await response.json();
+            if(data.error) {
+                resultText.value = '错误: ' + data.error;
+            } else {
+                resultText.value = data.text; 
+                if(isCanvas && data.topk) {
+                    const topkList = document.getElementById('topk-list');
+                    topkList.innerHTML = '';
+                    data.topk.forEach((item, index) => {
+                        const btn = document.createElement('span');
+                        btn.className = 'topk-btn';
+                        if(index === 0) btn.style.borderColor = '#e67e22';
+                        btn.innerHTML = `${item.char} <span class="score">${(item.score*100).toFixed(1)}%</span>`;
+                        btn.onclick = () => { resultText.value = item.char; };
+                        topkList.appendChild(btn);
+                    });
+                    document.getElementById('topk-container').style.display = 'inline-block';
+                }
+                if(data.debug_image_base64) {
+                    document.getElementById('debug-img').src = data.debug_image_base64;
+                    document.getElementById('debug-panel').style.display = 'inline-block';
+                }
+            }
+        } catch (error) {
+            resultText.value = '网络请求失败';
+        }
+    }
+    document.getElementById('btn-recognize').addEventListener('click', () => { sendToBackend(canvas.toDataURL('image/png'), true); });
+    document.getElementById('btn-recognize-paste').addEventListener('click', () => { if (!currentImageBase64) { alert('请先粘贴截图'); return; } sendToBackend(currentImageBase64, false); });
+</script>
+</body>
+</html>
+"""
+
+@app.route('/')
+def index():
+    return HTML_PAGE
+
+def predict_canvas(img_np):
+    """手写板单字识别：查询归一化与模板完全一致，双通道融合排序"""
+    qasp = 1.0
+    coords = cv2.findNonZero(img_np)
+    if coords is not None:
+        x, y, w, h = cv2.boundingRect(coords)
+        qasp = float(w) / max(1, h)
+        cropped = img_np[y:y+h, x:x+w]
+        scale = 100.0 / max(w, h)
+        new_w, new_h = max(1, int(w * scale)), max(1, int(h * scale))
+        cropped = cv2.resize(cropped, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        new_canvas = np.zeros((128, 128), dtype=np.uint8)
+        start_x, start_y = (128 - new_w) // 2, (128 - new_h) // 2
+        new_canvas[start_y:start_y+new_h, start_x:start_x+new_w] = cropped
+        img_np = new_canvas
+    else:
+        img_np = cv2.resize(img_np, (128, 128))
+
+    img_float = img_np.astype(np.float32) / 255.0
+    img_tensor = torch.tensor(img_float).unsqueeze(0).unsqueeze(0).to(device)
+
+    vec, grid = forward_dual(img_tensor)
+    s = score_templates(vec, grid, asp=torch.tensor([qasp], device=device))[0]
+    cs = cos_of(vec, grid)[0]
+    topk_scores, topk_indices = torch.topk(s, 5)
+
+    topk_res = []
+    for i in range(5):
+        idx = topk_indices[i].item()
+        topk_res.append({"char": TEMPLATE_CHARS[idx],
+                         "score": float(cs[idx])})       # 显示真实余弦，不再用 sigmoid 虚标
+    return topk_res[0]["char"], topk_res
+
+def _runs(profile):
+    """把一维墨迹投影变成 [(起, 止)] 的连续段"""
+    out, start = [], None
+    for i, v in enumerate(profile):
+        if v > 0 and start is None: start = i
+        elif v == 0 and start is not None: out.append((start, i - 1)); start = None
+    if start is not None: out.append((start, len(profile) - 1))
+    return out
+
+
+def seg_projection(th):
+    """极小字专用切分：行投影分行 -> 列投影切段 -> "字宽≈行高"的格子先验劈开粘连 -> 左右结构补洞。
+    极小字里汉字互相搭桥、连通域会粘成一坨，连通域合并那套在这里反而帮倒忙。"""
+    comps = _seg_components(th)
+    hs = [c[3] for c in comps if c[3] >= 4]
+    if not hs:
+        return []
+    row_prof = (th > 0).sum(1)
+    out = []
+    for y0, y1 in _runs(row_prof):
+        band = th[y0:y1+1]
+        if band.shape[0] < 4:
+            continue
+        Lb = float(y1 - y0 + 1)                  # 行高 ≈ 汉字字宽，当格子先验用
+        col = (band > 0).sum(0)
+        cells = []
+        for a, b in _runs(col):
+            w = b - a + 1
+            if w < 2:
+                continue
+            k = max(1, int(round(w / Lb))) if w > 1.15 * Lb else 1
+            cuts = [a]
+            for j in range(1, k):
+                exp = a + j * w / k
+                lo, hi = max(a + 1, int(exp - 0.18 * Lb)), min(b, int(exp + 0.18 * Lb))
+                cuts.append(int(exp) if hi <= lo else lo + int(np.argmin(col[lo:hi+1])))
+            cuts.append(b + 1)
+            for j in range(len(cuts) - 1):
+                x0, x1 = cuts[j], cuts[j + 1]
+                if x1 - x0 < 2:
+                    continue
+                co = cv2.findNonZero(band[:, x0:x1])
+                if co is None:
+                    continue
+                x, y, w2, h2 = cv2.boundingRect(co)
+                if w2 < 2 or h2 < 3:
+                    continue
+                cells.append((x0 + x, y0 + y, w2, h2))
+
+        out.extend(_seg_merge_cells_scored(th, cells, Lb, y0))
+    out.sort(key=lambda b: b[0])
+    return out
+
+
+def _seg_merge_cells_scored(ink, cells, Lb, y_off):
+    """左右结构补洞：口+巴=吧、讠+人=认 —— 几何上像"半个字"，还要识别分同意才拼回去。
+    光看几何会把 C+t、r+l 这种字母也粘起来，所以拿"拼起来之后的余弦"和"单独看"比。"""
+    if len(cells) < 2:
+        return cells
+    cand = []
+    for i in range(len(cells) - 1):
+        p, c = cells[i], cells[i + 1]
+        gap = c[0] - (p[0] + p[2])
+        tot = c[0] + c[2] - p[0]
+        tall = p[3] >= 0.68 * Lb and c[3] >= 0.68 * Lb
+        half = (p[2] < 0.55 * Lb) or (c[2] < 0.55 * Lb)
+        if tall and half and gap <= 0.35 * Lb and 0.55 * Lb <= tot <= 1.18 * Lb:
+            cand.append(i)
+    if not cand:
+        return cells
+
+    def mbox(a, b):
+        return (a[0], min(a[1], b[1]), b[0] + b[2] - a[0],
+                max(a[1] + a[3], b[1] + b[3]) - min(a[1], b[1]))
+
+    imgs, slot = [], []
+    for i in cand:
+        for tag, b in (("m", mbox(cells[i], cells[i + 1])), ("p", cells[i]), ("c", cells[i + 1])):
+            cv_ = photo_char_canvas(ink[b[1]:b[1] + b[3], b[0]:b[0] + b[2]])
+            imgs.append(cv_ if cv_ is not None else np.zeros((128, 128), np.uint8))
+            slot.append((i, tag))
+    t = torch.tensor(np.stack(imgs).astype(np.float32) / 255.0)[:, None].to(device)
+    v, g = forward_dual(t)
+    best = cos_of(v, g).max(dim=1).values.cpu().numpy()
+    ok_set = {}
+    for k_, (i, tag) in enumerate(slot):
+        ok_set.setdefault(i, {})[tag] = float(best[k_])
+    approved = set()
+    for i, d in ok_set.items():
+        cm = d.get("m", 0.0)
+        child = max(d.get("p", 0.0), d.get("c", 0.0))
+        if cm >= 0.86 or cm >= child + 0.06:      # 拼起来明显更像一个字才拼
+            approved.add(i)
+    out, i = [], 0
+    while i < len(cells):
+        if i in approved:
+            out.append(mbox(cells[i], cells[i + 1])); i += 2
+        else:
+            out.append(cells[i]); i += 1
+    return out
+
+
+def _latin_runs(boxes, L, gap_r=0.45):
+    """标出字母串：连续几个窄框、彼此贴得近、且其中有明显矮框（小写 x-height）
+    —— 只用于"大小写纠正"，不改变切分；汉字里的窄字（月/日/川）不会是连续整串。"""
+    n = len(boxes)
+    flags = [False] * n
+    i = 0
+    while i < n:
+        j = i
+        while j < n:
+            w, h = boxes[j][2], max(1, boxes[j][3])
+            if w >= 0.9 * h:                     # 不是窄框，串到此为止
+                break
+            if j + 1 < n:
+                nb = boxes[j + 1]
+                if nb[0] - (boxes[j][0] + w) > gap_r * L:
+                    break
+            j += 1
+        if j - i >= 2:
+            hs = [boxes[k][3] for k in range(i, j)]
+            if min(hs) <= 0.85 * L:              # 出现矮框 → 基本是小写字母
+                for k in range(i, j):
+                    flags[k] = True
+        i = max(j, i + 1)
+    return flags
+
+
+def _apply_case_prior(fused, indices, idx_list, flags, chars):
+    """字母串里除串首之外，大写只在"和小写分得开"时才保留。
+    CtrI 这种把 l 认成 I 的，就是大写先验在起作用（Ctrl 只有首字母该大写）。
+    只在"前一个框已经判成小写字母"时才纠正，避免把串首的 C、V 也压成小写。"""
+    decided = {}
+    for k, i in enumerate(idx_list):
+        cur = chars[indices[k, 0].item()]
+        if cur in UPPER_SET and flags[i] and flags[i - 1]:
+            prev_ch = decided.get(i - 1)
+            if prev_ch is not None and prev_ch.isascii() and prev_ch.islower():
+                low_idx = CHAR_IDX.get(cur.lower())
+                if low_idx:
+                    best_low = max(low_idx, key=lambda j: float(fused[k, j]))
+                    gap = float(fused[k, indices[k, 0]]) - float(fused[k, best_low])
+                    if gap <= 0.18:
+                        indices[k, 0] = best_low
+                        cur = chars[best_low]
+        decided[i] = cur
+
+
+def _estimate_char_h(th_bin):
+    """用连通域高度的中位数估一行字的字高（碎点、横线都会被中位数压掉）"""
+    cs = _seg_components(th_bin)
+    hs = [c[3] for c in cs if c[3] >= 4]
+    return float(np.median(hs)) if hs else 0.0
+
+
+def _pre_upscale(img_np):
+    """极小字截图：整张图先放大，切分和识别都按放大后的坐标走"""
+    _, th = cv2.threshold(img_np, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    h_est = _estimate_char_h(th)
+    co = cv2.findNonZero(th)
+    if co is not None:
+        bw, bh = cv2.boundingRect(co)[2:]
+        if max(bw, bh) <= TINY_PX:              # 单字小图：不放大，交给小字权重那条链路更好
+            return img_np, 1.0, h_est
+    if not h_est or h_est >= PREUP_MIN:
+        return img_np, 1.0, h_est
+    k = float(np.clip(PREUP_TARGET / h_est, 2.0, 8.0))
+    while k > 2.0 and img_np.size * k * k > 40e6:          # 整屏截图放大后别把显存/内存吃满
+        k -= 0.5
+    interp = cv2.INTER_NEAREST if os.environ.get("OCR_PREUP_INTERP", "").lower() == "nearest" else cv2.INTER_LANCZOS4
+    up = cv2.resize(img_np, None, fx=k, fy=k, interpolation=interp)
+    print(f"🔍 极小字（字高≈{h_est:.0f}px）整体放大 {k:.1f}× -> {img_np.shape[1]}x{img_np.shape[0]} ⇒ {up.shape[1]}x{up.shape[0]}")
+    return up, k, h_est
+
+
+@app.route('/predict', methods=['POST'])
+def predict():
+    try:
+        req_data = request.json
+        img_data = req_data['image'].split(',')[1]
+        is_canvas = req_data.get('is_canvas', False)
+        
+        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        img_np = np.array(img, dtype=np.uint8)
+        
+        if is_canvas:
+            char, topk_res = predict_canvas(img_np)
+            return jsonify({'text': char, 'topk': topk_res, 'debug_image_base64': None})
+
+        # ================= 截图多字模式（同色相同度 + 锋利度重塑） =================
+        # 1. 判断极性
+        is_white_bg = np.mean(img_np) > 127
+        if is_white_bg:
+            img_np = 255 - img_np # 强制统一成黑底白字
+        img_np, _up_k, _h0 = _pre_upscale(img_np)   # 极小字先整体放大
+
+        # 2. 字级切分：连通域按字高先验合并（地=土+也 不会被拆），过宽再按墨迹谷切开
+        _, thresh = cv2.threshold(img_np, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        if _up_k > 1.0:
+            boxes = seg_projection(thresh)          # 极小字：投影+格子先验，连通域在这会粘成一坨
+        else:
+            boxes = segment_chars(thresh)
+        # 丢掉"碎屑框"（几个像素的小块），免得结尾多出一个 ` 之类的假字
+        cs_all = _seg_components(thresh)
+        if cs_all:
+            L0 = float(np.percentile([c[3] for c in cs_all], 90))
+            boxes = [b for b in boxes
+                     if (thresh[b[1]:b[1] + b[3], b[0]:b[0] + b[2]] > 0).sum() >= 0.02 * L0 * L0]
+
+        if not boxes:
+            return jsonify({'text': '', 'debug_image_base64': None})
+
+        # 单字截图：全图只有一个字框，或墨迹外框近似方形且框数很少 -> 整块当一字
+        _c = cv2.findNonZero(thresh)
+        if _c is not None:
+            bx, by, bw, bh = cv2.boundingRect(_c)
+            if len(boxes) == 1 or (bw <= bh * 1.5 and len(boxes) <= 3):
+                cv_ = photo_char_canvas(img_np[by:by+bh, bx:bx+bw])
+                if cv_ is not None:
+                    tiny = max(bw, bh) <= TINY_PX and ensure_tiny()
+                    if tiny:
+                        mdl, (V, Pc, B, C) = _TINY['model'], (_TINY['vecs'], _TINY['pca'], _TINY['basis'], _TINY['chars'])
+                        At = _TINY['aspect']
+                    else:
+                        mdl, (V, Pc, B, C) = model, (TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS)
+                        At = TEMPLATE_ASPECT
+                    t = torch.tensor(cv_.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(device)
+                    vec, grid = forward_dual(t, mdl)
+                    qasp = torch.tensor([float(bw) / max(1, bh)], device=device)
+                    topk_scores, topk_idx = torch.topk(score_templates(vec, grid, V, Pc, B, qasp, At)[0], 5)
+                    cs = cos_of(vec, grid, V, Pc, B)[0]
+                    res = [{"char": C[i.item()], "score": float(cs[i])}
+                           for i in topk_idx]
+                    return jsonify({'text': res[0]["char"], 'topk': res, 'debug_image_base64': None})
+
+        # 分行：以"行首框的纵向中心"为锚，容差按字高而不是按框高（碎小框不会把行切歪）
+        boxes.sort(key=lambda b: b[1] + b[3] / 2)
+        lines = []
+        for box in boxes:
+            if lines:
+                anchor = lines[-1][0]
+                tol = 0.55 * max(anchor[3], box[3], 8)
+                if abs((box[1] + box[3] / 2) - (anchor[1] + anchor[3] / 2)) <= tol:
+                    lines[-1].append(box); continue
+            lines.append([box])
+
+        sorted_boxes = []
+        line_breaks = []
+        for line in lines:
+            line.sort(key=lambda b: b[0])
+            sorted_boxes.extend(line)
+            line_breaks.append(len(sorted_boxes) - 1)
+
+        batch_tensors = []
+        valid_boxes = []
+        small_idx = []
+
+        for (x, y, w, h) in sorted_boxes:
+            # 从黑底白字图里切
+            cropped = img_np[y:y+h, x:x+w]
+            if cropped.size == 0: continue
+
+            # 与微调训练同分布：小图超分 + Otsu + 轻模糊
+            canvas_blurred = photo_char_canvas(cropped)
+            if canvas_blurred is None: continue
+
+            if max(w, h) <= TINY_PX: small_idx.append(len(batch_tensors))   # 极小字走专用链路
+            img_float = canvas_blurred.astype(np.float32) / 255.0
+            batch_tensors.append(torch.tensor(img_float).unsqueeze(0))
+            valid_boxes.append((x, y, w, h))
+
+        debug_img = cv2.cvtColor(img_np, cv2.COLOR_GRAY2BGR)
+        chars_out = [""] * len(batch_tensors)
+        cos_out = [0.0] * len(batch_tensors)
+
+        def _run_group(idx_list, tiny):
+            if not idx_list:
+                return
+            if tiny:
+                mdl = _TINY['model']
+                V, Pc, B, C = _TINY['vecs'], _TINY['pca'], _TINY['basis'], _TINY['chars']
+                At = _TINY['aspect']
+            else:
+                mdl = model
+                V, Pc, B, C = TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS
+                At = TEMPLATE_ASPECT
+            bi = torch.stack([batch_tensors[i] for i in idx_list]).to(device)
+            vecs, grids = forward_dual(bi, mdl)
+            qasp = torch.tensor([float(valid_boxes[i][2]) / max(1, valid_boxes[i][3]) for i in idx_list],
+                                dtype=torch.float32, device=device)
+            fused = score_templates(vecs, grids, V, Pc, B, qasp, At)
+            _, indices = torch.topk(fused, 1, dim=1)
+            if latin_flags is not None and CASE_PRIOR:
+                _apply_case_prior(fused, indices, idx_list, latin_flags, C)
+            cosv = cos_of(vecs, grids, V, Pc, B).gather(1, indices).squeeze(1)   # 真实余弦（显示用）
+            for k, i in enumerate(idx_list):
+                chars_out[i] = C[indices[k].item()]
+                cos_out[i] = cosv[k].item()
+
+        Lb = float(np.median([b[3] for b in valid_boxes])) if valid_boxes else 20.0
+        latin_flags = _latin_runs(valid_boxes, Lb) if valid_boxes else None
+        use_tiny = bool(small_idx) and ensure_tiny()
+        if use_tiny:
+            _run_group(small_idx, True)
+            rest = [i for i in range(len(batch_tensors)) if i not in set(small_idx)]
+            _run_group(rest, False)
+        else:
+            _run_group(list(range(len(batch_tensors))), False)
+
+        recognized_text = ""
+        for i, ch in enumerate(chars_out):
+            x, y, w, h = valid_boxes[i]
+            cv2.rectangle(debug_img, (x, y), (x+w, y+h), (0, 0, 255), 1)
+            cv2.putText(debug_img, f"{cos_out[i]*100:.0f}", (x, y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 0, 255), 1, cv2.LINE_AA)
+            recognized_text += ch
+            if i in line_breaks: recognized_text += "\n"
+
+        _, buffer = cv2.imencode('.png', debug_img)
+        debug_base64 = base64.b64encode(buffer).decode('utf-8')
+        
+        return jsonify({'text': recognized_text.strip(), 'debug_image_base64': f'data:image/png;base64,{debug_base64}'})
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+def open_browser():
+    time.sleep(1.5)
+    webbrowser.open('http://127.0.0.1:5000')
+
+if __name__ == '__main__':
+    threading.Thread(target=open_browser, daemon=True).start()
+    print("🚀 纯净特征直查引擎已启动！请访问 http://127.0.0.1:5000")
+    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)

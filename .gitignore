@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pth
+*.pt
+*.onnx
+*.onnx.data
+templates_cache_*.pt
+personal_templates/
+custom_chars.txt
+.venv/
+build/
+dist/
+*.zip
