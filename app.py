@@ -410,8 +410,7 @@ def pack_candidates(chars, scores, coss, qimg=None):
                 "prob": round(prob_of(c) * 100, 1),
                 "img": glyph_png_b64(ch)}
         if ev is not None:
-            item["feats"] = ev
-            item["consistency"] = cons
+            item["feats"] = ev          # 只给逐条提示，不给合成一致度（实测会误导：龍认成靛也有 91%）
         out.append(item)
     return out
 
