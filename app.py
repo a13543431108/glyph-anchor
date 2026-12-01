@@ -185,9 +185,16 @@ def build_template_library(mdl=None, tag="", extra_key=""):
         try:
             obj = torch.load(cpath, map_location="cpu", weights_only=False)
             if obj.get("key") == key:
-                print(f"⚡ 字库缓存命中{'[' + tag + ']' if tag else ''}：{tuple(obj['W'].shape)}")
-                return (obj["W"].float(), obj["PCA"].float(), obj["basis"].float(),
-                        obj["chars"], obj["aspect"])
+                if obj["W"].shape[0] != obj["PCA"].shape[0]:
+                    print("⚠️ 缓存内两条通道行数不一致，删除缓存重建")
+                    try:
+                        os.remove(cpath)
+                    except Exception:
+                        pass
+                else:
+                    print(f"⚡ 字库缓存命中{'[' + tag + ']' if tag else ''}：{tuple(obj['W'].shape)}")
+                    return (obj["W"].float(), obj["PCA"].float(), obj["basis"].float(),
+                            obj["chars"], obj["aspect"])
             print("字库缓存指纹不符（字体/个人模板有更新），重建")
         except Exception:
             print("字库缓存读取失败，重建")
@@ -273,6 +280,9 @@ def build_template_library(mdl=None, tag="", extra_key=""):
         print("字库缓存写入失败（不影响使用）:", e)
 
     print(f"双通道就绪{'[' + tag + ']' if tag else ''}：W={tuple(Wn.shape)}  PCA={tuple(PCA.shape)}  基矩阵={basis.numel()*basis.element_size()/1e6:.0f}MB")
+    if Wn.shape[0] != PCA.shape[0]:
+        print("⚠️ 双通道行数不一致：W=%d PCA=%d（这次重建作废，继续用旧字库）" % (Wn.shape[0], PCA.shape[0]))
+        return None
     return Wn, PCA, basis, chars_list, asp_t
 
 TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT = build_template_library(model, tag="主")
@@ -293,6 +303,10 @@ def score_templates(vec_w, grid_feat, vecs=None, pca=None, basis=None, asp=None,
     Pc = TEMPLATE_PCA if pca is None else pca
     B = PCA_BASIS if basis is None else basis
     cw = vec_w @ V.T
+    # 防御：字库重建出错时两条通道行数可能不一致，此时只用嵌入通道，不让整个页面 500
+    if cw.shape[1] != Pc.shape[0]:
+        zc1 = lambda x: (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-8)
+        return zc1(cw)
     cp = F.normalize(grid_feat @ B, p=2, dim=1) @ Pc.T
     zc = lambda x: (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-8)
     s = W_WEIGHT * zc(cw) + G_WEIGHT * zc(cp)
@@ -1144,19 +1158,57 @@ def workbench():
     return send_file(p, mimetype='text/html')
 
 
+_LIB_STATE = {"busy": False, "ok": None, "rows": 0, "msg": "", "ts": 0.0}
+_LIB_LOCK = threading.Lock()
+
+
 def _reload_library():
-    """个人模板变了就重建字库（约十秒），重建期间旧字库继续对外服务。"""
+    """个人模板变了就重建字库（约十秒），重建期间旧字库继续对外服务。
+    重建失败或两条通道行数不一致时，一律不换，保住可用状态。"""
     global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT
-    try:
-        V, P, B, C, As = build_template_library(model, tag="主")
-        TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
-        PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
-        TEMPLATE_CHARS = C
-        print("♻️ 字库已重建（%d 条模板），新固化的字已生效" % len(C))
-        return True
-    except Exception:
-        traceback.print_exc()
-        return False
+    with _LIB_LOCK:
+        _LIB_STATE.update({"busy": True, "ok": None, "msg": "正在重建字库"})
+        try:
+            for attempt in (1, 2):
+                res = build_template_library(model, tag="主")
+                if res is not None:
+                    V, P, B, C, As = res
+                    if len(C) == V.shape[0] == P.shape[0]:
+                        TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
+                        PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
+                        TEMPLATE_CHARS = C
+                        global CHAR_IDX
+                        CHAR_IDX = {}
+                        for _i, _c in enumerate(C):
+                            CHAR_IDX.setdefault(_c, []).append(_i)
+                        _LIB_STATE.update({"busy": False, "ok": True, "rows": len(C),
+                                           "msg": "字库已更新（%d 条）" % len(C), "ts": time.time()})
+                        print("♻️ 字库已重建（%d 条模板），新固化的字已生效" % len(C))
+                        return True
+                # 行数不一致：通常是缓存文件被写坏，删掉缓存再重建一次
+                cpath = os.path.join(CACHE_DIR, "templates_cache_主.pt")
+                try:
+                    if os.path.exists(cpath):
+                        os.remove(cpath)
+                        print("缓存不一致，已删除并重试一次")
+                except Exception:
+                    pass
+            _LIB_STATE.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库",
+                               "ts": time.time()})
+            print("⚠️ 字库重建失败，保持原字库")
+            return False
+        except Exception:
+            traceback.print_exc()
+            _LIB_STATE.update({"busy": False, "ok": False, "msg": "重建失败，仍在使用原字库"})
+            return False
+
+
+@app.route('/api/library', methods=['GET'])
+def api_library():
+    """工作台轮询：字库是否重建完成、现在有多少条模板"""
+    return jsonify({"busy": _LIB_STATE["busy"], "ok": _LIB_STATE["ok"],
+                    "rows": _LIB_STATE["rows"] or (len(TEMPLATE_CHARS) if TEMPLATE_CHARS else 0),
+                    "msg": _LIB_STATE["msg"]})
 
 
 @app.route('/api/recognize', methods=['POST'])

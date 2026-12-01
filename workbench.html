@@ -75,6 +75,14 @@
   footer{max-width:1080px;margin:0 auto;padding:0 26px 44px;font-size:13.5px;color:#8b9099;}
   .rule{background:#fffdf8;border:1px solid #efe6d6;border-left:3px solid var(--accent2);
     border-radius:10px;padding:12px 16px;font-size:15px;color:#6b5b45;margin-top:20px;}
+  #toast{position:fixed;left:50%;bottom:34px;transform:translate(-50%,20px);opacity:0;
+    pointer-events:none;transition:.25s;padding:13px 22px;border-radius:12px;font-size:16px;
+    box-shadow:0 10px 30px rgba(0,0,0,.14);max-width:82vw;z-index:99;background:#fff;color:var(--ink);}
+  #toast.show{opacity:1;transform:translate(-50%,0);}
+  #toast.ok{background:#edf6ea;border:1px solid #b8d9ae;color:#2c6b1f;}
+  #toast.err{background:#fdeeec;border:1px solid #efc2ba;color:#8f2d22;}
+  #toast.warn{background:#fdf7e8;border:1px solid #ecd9a8;color:#7a5d14;}
+  #toast.info{background:#eef3f9;border:1px solid #c6d6e6;color:#2a4a68;}
 </style>
 </head>
 <body>
@@ -165,6 +173,7 @@
 </main>
 
 <footer>字形检索层 · 零训练 · 可加字 · 概率经校准 · 单字检索，不含释读与翻译</footer>
+<div id="toast"></div>
 
 <script>
 var state = { image:"", result:null, sel:0, probTable:null };
@@ -273,19 +282,56 @@ function renderAdvice(){
 
 $("btnAnchor").onclick = function(){
   var ch = $("charInput").value.trim();
-  if (!ch){ setStatus("先在框里填一个字。"); return; }
-  if (ch.length > 1){ setStatus("一次只固化一个字。"); return; }
-  var btn = this; btn.disabled = true; setStatus("正在写入字库…");
+  if (!ch){ toast("先在框里填一个字", "warn"); return; }
+  if (ch.length > 1){ toast("一次只固化一个字", "warn"); return; }
+  var btn = this; btn.disabled = true; btn.textContent = "写入中…";
+  toast("正在写入「" + ch + "」…", "info");
+  setStatus("正在写入字库…");
   fetch("/api/anchor", {method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({char: ch, image: state.image})})
   .then(function(r){ return r.json(); })
   .then(function(j){
-    btn.disabled = false;
-    if (!j.ok){ setStatus(j.error || "写入失败"); return; }
-    setStatus("已记下“" + ch + "”。" + (j.msg || ""));
+    if (!j.ok){ btn.disabled=false; btn.textContent="固化进字库";
+      toast(j.error || "写入失败", "err"); setStatus(""); return; }
+    toast("✅ 已存下「" + ch + "」，字库正在后台重建…", "ok");
+    setStatus("已存下「" + ch + "」，字库重建中，完成后会自动刷新候选。");
+    btn.textContent = "等待生效…";
+    pollLibrary(ch, btn);
   })
-  .catch(function(){ btn.disabled = false; setStatus("写入失败，检查本地程序是否还在运行。"); });
+  .catch(function(){ btn.disabled=false; btn.textContent="固化进字库";
+    toast("写入失败，检查本地程序是否还在运行", "err"); });
 };
+
+// 轮询字库重建状态，完成后自动重跑一次识别，让新固化的字出现在候选里
+function pollLibrary(ch, btn){
+  var tries = 0;
+  var timer = setInterval(function(){
+    tries++;
+    fetch("/api/library").then(function(r){ return r.json(); }).then(function(j){
+      if (j.busy) { return; }
+      clearInterval(timer);
+      btn.disabled = false; btn.textContent = "固化进字库";
+      $("charInput").value = "";
+      if (j.ok){
+        toast("✅ 字库已更新（" + j.rows + " 条模板），「" + ch + "」现在参与检索了", "ok");
+        setStatus("字库已更新，共 " + j.rows + " 条模板。已重新检索，请看右侧候选。");
+        if (state.image) recognize();
+      } else {
+        toast("字库重建失败，仍用原字库；「" + ch + "」已保存，重启后生效", "err");
+        setStatus("");
+      }
+    }).catch(function(){});
+    if (tries > 60){ clearInterval(timer); btn.disabled=false; btn.textContent="固化进字库"; }
+  }, 1000);
+}
+
+function toast(msg, kind){
+  var t = $("toast");
+  t.textContent = msg;
+  t.className = "show " + (kind || "info");
+  clearTimeout(window._tt);
+  window._tt = setTimeout(function(){ t.className = ""; }, kind === "ok" ? 4200 : 3000);
+}
 </script>
 </body>
 </html>
