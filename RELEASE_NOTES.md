@@ -25,4 +25,5 @@
 
 ## 许可
 
-PolyForm Noncommercial 1.0.0：个人研究、教学、公益、政府机构免费；**商业用途需单独书面授权并付费**，见 `COMMERCIAL.md`。个人样本库不随本仓库分发。
+PolyForm Noncommercial 1.0.0：个人研究、教学、公益、政府机构免费；**商业用途需单独书面授权并付费**（3093058215@qq.com），见 `COMMERCIAL.md`。个人样本库不随本仓库分发。
+

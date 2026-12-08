@@ -293,9 +293,10 @@ oracle_lib/       甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集�
 
 ## 许可
 
-**双轨许可**：个人研究、教学、公益与政府机构免费使用，条款为 **PolyForm Noncommercial 1.0.0**（见 `LICENSE`）；**任何商业用途需单独书面授权**（联系作者 + 付费），范围与流程见 `COMMERCIAL.md`。
+**双轨许可**：个人研究、教学、公益与政府机构免费使用，条款为 **PolyForm Noncommercial 1.0.0**（见 `LICENSE`）；**任何商业用途需单独书面授权**（联系 **3093058215@qq.com** + 付费），范围与流程见 `COMMERCIAL.md`。
 
 严格说这不是 OSI 定义的开源许可，属于 source-available（非商用 + 商用授权）。权重与代码同一许可，详见 `WEIGHTS.md`。个人样本库不随仓库分发。
+
 
 
 
