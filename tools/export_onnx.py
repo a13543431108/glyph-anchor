@@ -2,7 +2,7 @@
 """把识别网络导出成 ONNX（fp32）+ 动态量化 INT8，并测体积"""
 import os, sys, time
 import torch, torch.nn as nn
-NEW = os.path.dirname(os.path.abspath(__file__))
+NEW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, NEW); os.chdir(NEW)
 from train import GenerativeRetrievalOCR
 

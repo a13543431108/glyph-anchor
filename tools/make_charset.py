@@ -11,7 +11,7 @@
 import os, sys
 import string
 
-NEW = os.path.dirname(os.path.abspath(__file__))
+NEW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(NEW, "custom_chars.txt")
 
 PUNCT = ("（），。、：；！？《》〈〉“”‘’【】〖〗〔〕…—·～％＃＠＆＊＋－＝／＜＞［］｛｝｜"

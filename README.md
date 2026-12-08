@@ -87,24 +87,23 @@ python -m venv .venv
 ## 加字 / 裁剪字库
 
 ```powershell
-python learn_char.py 龘 样本1.png 样本2.png    # 一张起效，两张是保险
-python make_charset.py ui                     # 生成 custom_chars.txt 裁剪字库
+python tools/learn_char.py 龘 样本1.png 样本2.png    # 一张起效，两张是保险
+python tools/make_charset.py ui                     # 生成 custom_chars.txt 裁剪字库
 ```
 
 ## 目录
 
 ```
-app.py            Flask 服务：切分 + 双通道打分 + 接口
+app.py            Flask 服务：切分 + 双通道打分 + 接口（入口）
 train.py          网络定义 + 对比学习训练
+features.py       结构描述子（候选里那 6 条证据字段）
 workbench.html    给非技术使用者的工作台页面
-export_onnx.py    导出 ONNX + INT8 量化（68.9MB → 18.3MB）
-learn_char.py     加字工具（样本写入 personal_templates/）
-make_charset.py   字库裁剪工具（生成 custom_chars.txt）
 启动.bat          Windows 一键启动：建环境、装依赖、开浏览器
 requirements.txt  依赖
+tools/            命令行工具：加字、裁剪字库、导出 ONNX
+scripts/          基准与校准脚本（可复现 docs/ 里的数字）
 docs/             文档 + img/ 实测图 + 基准原始 JSON
 oracle_lib/       甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集，见其中 README.txt）
-scripts/          基准与校准脚本（可复现 docs/ 里的数字）
 ```
 
 文档（`docs/`）：

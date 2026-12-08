@@ -12,7 +12,7 @@ import os, sys
 import cv2
 import numpy as np
 
-NEW = os.path.dirname(os.path.abspath(__file__))
+NEW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.chdir(NEW)
 PDIR = os.path.join(NEW, "personal_templates")
 os.makedirs(PDIR, exist_ok=True)
