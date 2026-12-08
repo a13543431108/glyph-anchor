@@ -1,6 +1,6 @@
 # 权重说明（Model Card）
 
-本仓库的代码与权重同为 **PolyForm Noncommercial License 1.0.0**：允许个人研究、教学、公益与政府机构使用，**禁止商业用途**；商业授权需单独联系。
+本仓库的代码与权重同为 **PolyForm Noncommercial License 1.0.0**：个人研究、教学、公益与政府机构免费；**商业用途需单独书面授权（联系作者 + 付费）**，见 `COMMERCIAL.md`。
 
 > 严格说，这不是 OSI 定义的开源许可，属于 source-available（非商用）。README 里请按这个口径描述。
 
@@ -39,3 +39,4 @@
 ## 引用
 
 见 `CITATION.cff`。使用本权重发表结果时，请同时标注权重版本与 SHA256。
+
