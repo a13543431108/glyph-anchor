@@ -36,6 +36,38 @@
 
 代价同样明确：**上限由库决定**、**重损会失效**（见 §2）、**不做风格自动路由**（见 §7）。它是一个算子，不是一套自动释读系统。
 
+### 「压缩即智能」能拿来比的部分
+
+这句话有出处，也有实证：Solomonoff 的归纳推理与最短描述长度、Hutter 的压缩奖，Delétang 等在 ICLR'24 把"预测"与"无损压缩"写成同一件事 [9]；Jiang 等用 gzip + kNN 做文本分类，证明零参数也能打 [10]；后续工作还测到 LLM 的压缩率与下游能力近似线性相关 [11]。但它的命题是"**能压缩 = 抓住了生成数据的规律**"，不是"参数少 = 聪明"。要拿它当尺子，只能比**同一任务下描述知识所需的比特**，不能比文件大小——把答案硬编码进两行代码的程序只有几个字节，但不构成智能。
+
+按这把尺子，我们测了两个量，都能复算。
+
+**一、同样的库预算，谁真的认识字**（1500 类、每类 1 张模板、零训练、同一批 128×128 图）：
+
+| 载体 | 底座 | 每类库侧 | 黑体（同风格） | 楷体（跨字体） | 行楷（未见风格） |
+|---|---|---|---|---|---|
+| gzip 条件描述长度（0 参数，[10] 的压缩分类思路） | **0** | 2 KB 位图 | 100.0 | 0.4 | 0.1 |
+| DINOv2-base（冻结） | 330 MB | 1 KB（512×fp16） | 99.9 | 2.7 | 0.7 |
+| 本方案（fp16 68.9 MB / INT8 18.3 MB） | 68.9 MB | 1 KB（512×fp16） | 100.0 | 99.7 | **95.3** |
+
+**二、每类知识最省要多少比特**（只量化库侧嵌入，查询侧不计；GPU 实算，17 s）：
+
+| 每类库侧 | 1024 B（16 bit） | 512 B（8 bit） | 384 B（6 bit） | 256 B（4 bit） | 192 B（3 bit） | 128 B（2 bit） |
+|---|---|---|---|---|---|---|
+| 黑体 | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 | 97.9 |
+| 楷体 | 99.7 | 99.7 | 99.7 | 99.9 | 99.9 | 95.8 |
+| 行楷 | 95.5 | 95.4 | 95.9 | 94.9 | 94.5 | 83.7 |
+
+![压缩视角](docs/img/compress_compare.png)
+
+三条读法：
+
+1. **gzip 在"库里有完全相同的字节"时零智能就能 100%，但这只证明它认得出重复。** 换字体后掉到 0.4——字节级压缩没有不变量，比特全花在"哪里像素不一样"，而不是"哪些差异与身份无关"。它的代价也直白：1500 类 × 3000 模板要跑 4.5M 次压缩，8 进程 CPU 29 分钟；我们这边 GPU 编码 13 s、检索毫秒级。
+2. **DINOv2-base 用 4.8 倍的底座比特，在同样 1 KB/类的预算下，未见风格 0.7% 对 95.3%。** 这说明"压缩即智能"里真正值钱的是**压得对不对**（有没有抓住生成结构），不是压得多小：330 MB 的参数把比特花在语义不变性上，笔画结构被压掉了。
+3. **每类 256 B（2 kbit）已经不损精度，掉到 128 B 才明显退化。** 这是"认识一个字"的边际描述长度：1500 类的全部字表知识只占 384 KB，其余都是共用编码器。
+
+所以对外只能这么写：**不是"我们更智能"，而是"每类 2 kbit 库预算、零标注、零训练，18–69 MB 的底座把开放集未见风格检索做到 95%，330 MB 的通用底座做不到 1%"**。前半句可复现，后半句可复核，都不需要"智能"这个词。
+
 ### 为什么大厂不做这一块
 
 技术之外还有四道门槛，从公开的产品形态和论文路线看，它们同时不成立：
@@ -192,6 +224,9 @@ python scripts/plot_baselines.py    # docs/img/baseline_compare.png
 python scripts/bench_strict.py      # 严格档退化（五档×三字体×五方法）→ scripts/bench_strict.json
 python scripts/plot_strict.py       # docs/img/degrade_strict.png
 python scripts/plot_pipeline.py     # docs/img/pipeline.png（示意图）
+python scripts/bench_gzip.py         # 0 参数压缩基线（CPU 8 进程，约 29 min）→ scripts/bench_gzip.json
+py -3.12 scripts/bench_libbits.py    # GPU 库侧比特预算（17 s）→ scripts/bench_libbits.json
+python scripts/plot_compress.py      # docs/img/compress_compare.png
 python scripts/obc_bench.py         # HUST-OBC 零训练实测
 python scripts/obc_finetune_r18.py  # HUST-OBC 重训对比
 ```
@@ -250,6 +285,9 @@ oracle_lib/       甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集�
 6. Oquab et al. *DINOv2: Learning Robust Visual Features without Supervision*. arXiv:2304.07193. <https://arxiv.org/abs/2304.07193>
 7. Radford et al. *Learning Transferable Visual Models From Natural Language Supervision (CLIP)*. arXiv:2103.00020. <https://arxiv.org/abs/2103.00020>
 8. HUST-OBC 甲骨字形数据集（1588 已释字、约 5.4 万张）. arXiv:2401.15365. <https://github.com/Pengjie-W/HUST-OBC>
+9. Delétang et al. *Language Modeling Is Compression*. ICLR 2024. <https://arxiv.org/abs/2309.10668>
+10. Jiang et al. *"Low-Resource" Text Classification: A Parameter-Free Classification Method with Compressors*. Findings of ACL 2023. <https://aclanthology.org/2023.findings-acl.426/>
+11. Huang et al. *Compression Represents Intelligence Linearly*. arXiv:2404.09937. <https://arxiv.org/abs/2404.09937>
 
 ## 许可
 

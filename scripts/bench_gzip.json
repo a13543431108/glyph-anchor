@@ -1,0 +1,132 @@
+{
+ "n_class": 1500,
+ "levels": [
+  "干净",
+  "轻",
+  "中",
+  "重",
+  "重+低清"
+ ],
+ "res": {
+  "hei|干净|gzip-NCD": {
+   "top1": 94.2,
+   "top5": 95.7
+  },
+  "hei|干净|gzip-增益": {
+   "top1": 100.0,
+   "top5": 100.0
+  },
+  "hei|轻|gzip-NCD": {
+   "top1": 0.0,
+   "top5": 0.3
+  },
+  "hei|轻|gzip-增益": {
+   "top1": 97.3,
+   "top5": 97.9
+  },
+  "hei|中|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.4
+  },
+  "hei|中|gzip-增益": {
+   "top1": 91.6,
+   "top5": 93.0
+  },
+  "hei|重|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "hei|重|gzip-增益": {
+   "top1": 1.0,
+   "top5": 2.8
+  },
+  "hei|重+低清|gzip-NCD": {
+   "top1": 0.0,
+   "top5": 0.1
+  },
+  "hei|重+低清|gzip-增益": {
+   "top1": 0.3,
+   "top5": 1.1
+  },
+  "kai|干净|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.2
+  },
+  "kai|干净|gzip-增益": {
+   "top1": 0.4,
+   "top5": 1.6
+  },
+  "kai|轻|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.4
+  },
+  "kai|轻|gzip-增益": {
+   "top1": 0.2,
+   "top5": 0.8
+  },
+  "kai|中|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "kai|中|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.6
+  },
+  "kai|重|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "kai|重|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.5
+  },
+  "kai|重+低清|gzip-NCD": {
+   "top1": 0.0,
+   "top5": 0.3
+  },
+  "kai|重+低清|gzip-增益": {
+   "top1": 0.0,
+   "top5": 0.5
+  },
+  "hand|干净|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "hand|干净|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.5
+  },
+  "hand|轻|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "hand|轻|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.6
+  },
+  "hand|中|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "hand|中|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.5
+  },
+  "hand|重|gzip-NCD": {
+   "top1": 0.1,
+   "top5": 0.3
+  },
+  "hand|重|gzip-增益": {
+   "top1": 0.3,
+   "top5": 0.8
+  },
+  "hand|重+低清|gzip-NCD": {
+   "top1": 0.0,
+   "top5": 0.2
+  },
+  "hand|重+低清|gzip-增益": {
+   "top1": 0.1,
+   "top5": 0.3
+  }
+ }
+}

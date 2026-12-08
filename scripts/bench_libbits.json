@@ -1,0 +1,104 @@
+{
+ "n_class": 1500,
+ "bits": [
+  16,
+  8,
+  6,
+  4,
+  3,
+  2
+ ],
+ "dim": 512,
+ "res": {
+  "hei|干净|b16": {
+   "top1": 100.0,
+   "top5": 100.0,
+   "bytes_per_class": 1024
+  },
+  "kai|干净|b16": {
+   "top1": 99.7,
+   "top5": 100.0,
+   "bytes_per_class": 1024
+  },
+  "hand|干净|b16": {
+   "top1": 95.5,
+   "top5": 99.8,
+   "bytes_per_class": 1024
+  },
+  "hei|干净|b8": {
+   "top1": 100.0,
+   "top5": 100.0,
+   "bytes_per_class": 512.0
+  },
+  "kai|干净|b8": {
+   "top1": 99.7,
+   "top5": 100.0,
+   "bytes_per_class": 512.0
+  },
+  "hand|干净|b8": {
+   "top1": 95.4,
+   "top5": 99.8,
+   "bytes_per_class": 512.0
+  },
+  "hei|干净|b6": {
+   "top1": 100.0,
+   "top5": 100.0,
+   "bytes_per_class": 384.0
+  },
+  "kai|干净|b6": {
+   "top1": 99.7,
+   "top5": 100.0,
+   "bytes_per_class": 384.0
+  },
+  "hand|干净|b6": {
+   "top1": 95.9,
+   "top5": 99.8,
+   "bytes_per_class": 384.0
+  },
+  "hei|干净|b4": {
+   "top1": 100.0,
+   "top5": 100.0,
+   "bytes_per_class": 256.0
+  },
+  "kai|干净|b4": {
+   "top1": 99.9,
+   "top5": 100.0,
+   "bytes_per_class": 256.0
+  },
+  "hand|干净|b4": {
+   "top1": 94.9,
+   "top5": 99.8,
+   "bytes_per_class": 256.0
+  },
+  "hei|干净|b3": {
+   "top1": 100.0,
+   "top5": 100.0,
+   "bytes_per_class": 192.0
+  },
+  "kai|干净|b3": {
+   "top1": 99.9,
+   "top5": 100.0,
+   "bytes_per_class": 192.0
+  },
+  "hand|干净|b3": {
+   "top1": 94.5,
+   "top5": 99.6,
+   "bytes_per_class": 192.0
+  },
+  "hei|干净|b2": {
+   "top1": 97.9,
+   "top5": 100.0,
+   "bytes_per_class": 128.0
+  },
+  "kai|干净|b2": {
+   "top1": 95.8,
+   "top5": 100.0,
+   "bytes_per_class": 128.0
+  },
+  "hand|干净|b2": {
+   "top1": 83.7,
+   "top5": 98.9,
+   "bytes_per_class": 128.0
+  }
+ }
+}
