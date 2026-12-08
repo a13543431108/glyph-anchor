@@ -21,11 +21,13 @@
   main{max-width:1080px;margin:0 auto;padding:26px 26px 70px;}
   .intro{font-size:16px;color:var(--sub);margin:0 0 18px;}
   .intro strong{color:var(--ink);}
-  .flow{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:0 0 22px;}
+  .flow{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 22px;}
   @media(max-width:820px){.flow{grid-template-columns:1fr;}}
   .flow div{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 16px;}
   .flow div b{color:var(--accent);display:block;font-size:13.5px;margin-bottom:2px;}
-  .flow div span{font-size:15px;color:#3c434d;}
+  .flow div span{font-size:14px;color:#3c434d;line-height:1.65;}
+  .flow div.on{border-color:#2b2b2b;box-shadow:0 0 0 1px #2b2b2b inset;}
+  .flow div.on b{color:#1f1f1f;}
   .grid{display:grid;grid-template-columns:minmax(300px,.95fr) minmax(360px,1.05fr);gap:18px;}
   @media(max-width:920px){.grid{grid-template-columns:1fr;}}
   .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;}
@@ -44,6 +46,14 @@
   button:disabled{opacity:.45;cursor:not-allowed;}
   .hint{font-size:14px;color:var(--sub);margin-top:12px;}
   #status{font-size:14.5px;color:var(--sub);margin-top:12px;min-height:24px;}
+  .flownote{font-size:12.5px;color:var(--sub);line-height:1.75;margin:0 0 15px;}
+  .sechead{font-size:14.5px;font-weight:700;margin:4px 0 10px;}
+  .sechead span{font-weight:400;font-size:12.5px;color:var(--sub);margin-left:8px;}
+  .nextstep{margin-top:18px;border:1px solid var(--line);border-radius:10px;padding:13px 15px;
+    background:#fbfaf8;}
+  .nextstep b{font-size:13.5px;display:block;margin-bottom:7px;}
+  .nextstep ol{margin:0;padding-left:19px;font-size:12.8px;color:#3d3a35;line-height:1.85;}
+  .nextstep li{margin:2px 0;}
   #result{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:12px;}
   .card{border:1px solid var(--line);border-radius:12px;padding:10px 8px 12px;background:#fff;
     display:flex;flex-direction:column;align-items:center;gap:5px;cursor:pointer;transition:.15s;}
@@ -51,16 +61,79 @@
   .card.sel{border-color:var(--accent);box-shadow:0 6px 18px rgba(143,45,34,.15);}
   .card img{width:100%;max-width:112px;height:112px;object-fit:contain;}
   .card .ch{font-size:30px;line-height:1.15;}
+  /* 出处占位：留给典藏/字典数据方填入，本页不生成内容，只占位 */
+  .card .src{font-size:12px;line-height:1.35;color:var(--sub);opacity:.85;
+    max-width:100%;text-align:center;padding:1px 2px;
+    white-space:normal;word-break:break-all;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+  .card .src:empty{display:none;}
+  /* 命中风格标签：这个候选是靠哪种字体/载体排上来的（旧库无该字段则不显示） */
+  .card .sty{font-size:11.5px;color:#8a7963;background:#f3efe8;border:1px solid #e8e1d4;
+    border-radius:999px;padding:1px 8px;line-height:1.7;max-width:100%;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .card .pb{font-size:14px;color:var(--sub);}
   .bar{width:88%;height:7px;background:#eeefe9;border-radius:4px;overflow:hidden;}
   .bar i{display:block;height:100%;background:var(--accent2);}
   .empty{color:var(--sub);font-size:15px;padding:30px 6px;text-align:center;}
   .advice{margin-top:14px;border-radius:10px;padding:12px 14px;font-size:15px;line-height:1.7;
     background:#fffdf5;border:1px solid #efe4cf;color:#6a5426;display:none;}
+  /* 九宫格空间对照 */
+  #gridbox{margin-top:16px;border-top:1px dashed var(--line);padding-top:14px;display:none;}
+  #gridbox h3{font-size:15px;margin:0 0 10px;font-weight:700;}
+  .grow{display:flex;gap:10px;align-items:flex-start;justify-content:center;flex-wrap:wrap;}
+  .gcol{width:150px;}
+  .gwrap{position:relative;width:150px;height:150px;}
+  .gwrap img{width:100%;height:100%;object-fit:fill;border:1px solid var(--line);
+    border-radius:8px;background:#fff;image-rendering:-webkit-optimize-contrast;}
+  .gmesh{position:absolute;inset:0;display:grid;}
+  .gcell{border:1px solid rgba(0,0,0,.05);display:flex;align-items:center;justify-content:center;
+    font-size:11px;font-weight:700;color:#3a3a3a;text-shadow:0 1px 0 rgba(255,255,255,.85);}
+  .gcell.blank{color:#c9c4bb;font-weight:400;text-shadow:none;}
+  .gcap{font-size:12.5px;color:var(--sub);text-align:center;margin-top:5px;}
+  #gridbox .gbtns{display:flex;gap:6px;margin:0 0 10px;}
+  #gridbox .gbtns button{border:1px solid var(--line);background:#fff;border-radius:999px;
+    padding:4px 13px;font-size:12.5px;cursor:pointer;color:var(--sub);font-family:inherit;}
+  #gridbox .gbtns button.on{background:#2b2b2b;color:#fff;border-color:#2b2b2b;}
+  .gwrap.big{width:260px;height:260px;}
+  .gcell.s8{font-size:9px;font-weight:600;letter-spacing:-.3px;color:#2f2f2f;}
+  .gcell.s8.blank{background:transparent;}
+  .gstat{font-size:13.5px;color:#3a3a3a;margin:12px 0 6px;line-height:1.7;}
+  .gstat b{color:#1f1f1f;}
+  .glink{align-self:center;color:var(--sub);font-size:16px;padding:0 2px;}
+  /* 笔画构成 */
+  #mixbox{margin-top:16px;border-top:1px dashed var(--line);padding-top:14px;display:none;}
+  #mixbox h3{font-size:15px;margin:0 0 4px;font-weight:700;}
+  #mixbox .msub{font-size:12.5px;color:var(--sub);margin:0 0 10px;}
+  .mrow{display:flex;align-items:center;gap:9px;margin:7px 0;}
+  .mlab{width:80px;flex:none;font-size:12.5px;color:var(--sub);}
+  .mbar{display:flex;flex:1;height:19px;border-radius:4px;overflow:hidden;
+    border:1px solid var(--line);background:#faf8f5;}
+  .mbar i{display:flex;align-items:center;justify-content:center;font-size:10px;
+    color:#fff;font-style:normal;letter-spacing:-.4px;white-space:nowrap;overflow:hidden;}
+  .mnum{width:132px;flex:none;font-size:11.5px;color:var(--sub);text-align:right;}
   #feats{margin-top:16px;border-top:1px dashed var(--line);padding-top:14px;display:none;}
   #feats h3{font-size:15px;margin:0 0 8px;font-weight:700;}
   .frow{display:flex;justify-content:space-between;gap:10px;padding:4px 0;font-size:14.5px;color:var(--sub);}
   .frow b{color:var(--ink);font-weight:600;}
+  #feats .verdict{font-size:15px;font-weight:700;color:var(--ink);margin:0 0 10px;line-height:1.65;}
+  .fgt{font-size:13px;font-weight:700;margin:0 0 6px;letter-spacing:.3px;}
+  .fgt.ok{color:#1e7a46;}
+  .fgt.no{color:#a8442f;}
+  .fj{font-size:13.5px;font-weight:600;}
+  .fj.ok{color:#1e7a46;}
+  .fj.mid{color:#9a6a12;}
+  .fj.no{color:#a8442f;}
+  .gcell{cursor:zoom-in;}
+  .ctx{display:block;font-size:12px;color:#8a8f98;line-height:1.5;margin-top:2px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .zpop{position:fixed;inset:0;background:rgba(20,20,20,.45);display:flex;align-items:center;justify-content:center;z-index:99;}
+  .zbox{background:#fff;border-radius:14px;padding:18px 20px;max-width:420px;width:calc(100% - 48px);box-shadow:0 12px 40px rgba(0,0,0,.25);}
+  .zhead{font-size:14px;color:#3c434d;margin:0 0 12px;font-weight:600;}
+  .zrow{display:flex;gap:16px;justify-content:center;}
+  .zcol{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12.5px;color:#6b7280;}
+  .zcol canvas{width:128px;height:128px;border:1px solid #e3e3e3;border-radius:8px;background:#fff;image-rendering:pixelated;}
+  .zhint{font-size:13px;color:#5c6570;line-height:1.75;margin:12px 0 10px;}
+  .zclose{border:1px solid #d8d8d8;background:#fff;border-radius:8px;padding:6px 14px;font-size:13px;cursor:pointer;}
+  #feats .fg{margin:0 0 14px;}
   .save{margin-top:18px;border-top:1px dashed var(--line);padding-top:16px;display:none;}
   .save h3{font-size:15px;margin:0 0 10px;font-weight:700;}
   .save .r{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
@@ -101,14 +174,15 @@
 
 <main>
   <p class="intro">贴一个字形，系统从字库里找出<strong>最像的五个字</strong>，并告诉你
-  <strong>每个有多大概率是对的</strong>、<strong>它凭哪几条结构对上的</strong>。
+  <strong>每个有多高的历史命中率</strong>、<strong>它凭哪几条结构对上的</strong>。
   它<strong>不会</strong>替你下结论——判断由你做，它只把证据摆齐。<br>
   字库有两个：<strong>现代字体</strong>（印刷、手写）和<strong>甲骨字形</strong>（包里自带 1241 个字、2482 张真拓片，不用训练）。</p>
 
   <div class="flow">
-    <div><b>第一步 · 把字形放进来</b><span>点左边的框选图片，或直接 Ctrl+V 粘贴截图。</span></div>
-    <div><b>第二步 · 比较五个候选</b><span>看概率、看字形图，点一下可以看它凭什么排在这。</span></div>
-    <div><b>第三步 · 认出来了就固化</b><span>填上这个字，点“固化”，以后它就认得这种写法。</span></div>
+    <div><b>第一步 · 看字形</b><span>把拓片里的单个字裁出来放进去。笔画残、墨色淡、有裂纹都不影响。</span></div>
+    <div><b>第二步 · 拆件</b><span>给位置和走向的证据：哪块疏、哪块密、横竖撇捺各占多少。自动切分我们试过，切不准，所以"从某从某"由你判。</span></div>
+    <div class="on"><b>第三步 · 查册（你在这）</b><span>翻字库，出五个候选。按字形距离排，不是按对错排。</span></div>
+    <div><b>第四步 · 核辞例</b><span>把候选放回卜辞读一遍，辞意通了才算数；认定了就固化，这种写法以后就认得。</span></div>
   </div>
 
   <div class="modebar">
@@ -137,11 +211,22 @@
 
     <section class="panel">
       <h2>② 五个候选</h2>
+      <div class="sechead">册子翻到这几页<span>按字形距离排，不是按对错排</span></div>
       <div id="result"><div class="empty">还没有结果。<br>把左边的图放进来，这里会出五个候选。</div></div>
       <div class="advice" id="advice"></div>
+      <div id="gridbox"></div>
+      <div id="mixbox"></div>
       <div id="feats"></div>
+      <div class="nextstep">
+        <b>拿到这几个候选之后，往下走三步</b>
+        <ol>
+          <li><b>回原拓核字形。</b>看上面那张图里标红的那几块——差异是真的写法不同，还是拓片残损、扫描噪声。这一眼只能你自己看。</li>
+          <li><b>查辞例。</b>把这个字放回卜辞读一遍，辞意通不通，是判断释读成立与否的硬标准。这一栏要接辞例库，现在只留了位置。</li>
+          <li><b>比历时字形。</b>金文、战国文字、小篆里有没有同形或递变关系，用来判断它后来变成了哪个字。</li>
+        </ol>
+      </div>
       <div class="save" id="saveBox">
-        <h3>③ 这三个字您已经认出来了？</h3>
+        <h3>认出来了就固化</h3>
         <div class="r">
           我认为它就是 <input id="charInput" maxlength="1" placeholder="字">
           <button id="btnAnchor" class="primary">固化进字库</button>
@@ -152,13 +237,13 @@
     </section>
   </div>
 
-  <div class="rule">这一页只做<strong>检索</strong>：给候选、给概率、给字库原图。
+  <div class="rule">这一页只做<strong>检索</strong>：给候选、给历史命中率、给字库原图。
   它不判断“这是什么字”，不翻译，也不给解释——那不是这一层该做的事。</div>
 
   <section class="faq">
     <h2>常见问题（先看这里，多数情况这里已经答了）</h2>
 
-    <div class="qa"><q>这个“概率”是怎么来的？准不准？</q>
+    <div class="qa"><q>这个“历史命中”是怎么来的？准不准？</q>
       <p>不是模型自己说的“自信度”。做法是：先按相似度分档，再统计“这一档历史上答对了多少”。
       数字来自公开甲骨数据集上的三万七千多次实测。相似度 0.95 以上那一档，历史正确率是 95.6%。
       所以它偏低是常态，偏低恰恰说明它没在硬撑。</p></div>
@@ -202,7 +287,7 @@
 <div id="toast"></div>
 
 <script>
-var state = { image:"", result:null, sel:0, mode:"font" };
+var state = { image:"", qimg:"", gn:8, result:null, sel:0, mode:"font" };
 try { state.mode = localStorage.getItem("glyphMode") || "font"; } catch(e){}
 function $(id){ return document.getElementById(id); }
 function setStatus(t){ $("status").textContent = t || ""; }
@@ -277,6 +362,7 @@ function recognize(){
   .then(function(j){
     if (!j.ok){ setStatus(j.error || "没认出来"); 
       $("result").innerHTML = '<div class="empty">这张图里没找到清楚的笔画。<br>请把字形裁得紧一点，或换一张。</div>'; return; }
+    state.qimg = j.query_img || "";
     state.result = j.topk; state.sel = 0;
     setStatus("检索完成，用时 " + (j.ms || "?") + " 毫秒。点任一候选，看它凭什么排在这。");
     render();
@@ -292,39 +378,203 @@ function render(){
     var bar = Math.max(2, Math.min(100, item.prob));
     c.innerHTML = '<img src="data:image/png;base64,' + (item.img || "") + '" alt="候选字形">'
       + '<span class="ch">' + item.char + '</span>'
-      + '<span class="pb">概率 ' + item.prob + '%</span>'
+      // 出处：外部数据方填 item.src（形如"《甲骨文编》卷三·〇四五"），本页只渲染、不生成
+      + '<span class="src">' + (item.src || "") + '</span>'
+      // 辞例线索：外部数据方填 item.ctx（形如"卜辞：王占曰…"），本页只渲染、不生成
+      + (item.ctx ? '<span class="ctx">' + item.ctx + '</span>' : '')
+      // 命中风格：item.style 由字库构建时记录；variants>1 表示该字在库里有多条模板
+      + (item.style ? '<span class="sty">' + item.style + (item.variants > 1 ? ' ×' + item.variants : '') + '</span>' : '')
+      + '<span class="pb">历史命中 ' + item.prob + '%</span>'
       + '<span class="bar"><i style="width:' + bar + '%"></i></span>';
     c.onclick = function(){ state.sel = i; render(); };
     box.appendChild(c);
   });
-  renderFeats(); renderAdvice();
+  renderGrid(); renderMix(); renderFeats(); renderAdvice();
   $("saveBox").style.display = "block";
+}
+
+function zoomCell(i){
+  var item = state.result[state.sel], g = (state.gn === 3 && item.grid.coarse) ? item.grid.coarse : item.grid;
+  var n = g.n, cell = g.cells[i]; if (!cell) return;
+  var r = Math.floor(i / n), c = i % n, step = 128 / n;
+  var old = $("zpop"); if (old) old.remove();
+  var pop = document.createElement("div");
+  pop.id = "zpop"; pop.className = "zpop";
+  pop.innerHTML = '<div class="zbox">'
+    + '<div class="zhead">第 ' + (r + 1) + ' 行 · 第 ' + (c + 1) + ' 列　'
+    + (cell.blank ? '两边都空' : '这一块相似度 ' + cell.sim) + '</div>'
+    + '<div class="zrow">'
+    + '<div class="zcol"><canvas id="zq" width="128" height="128"></canvas><span>你输入的</span></div>'
+    + '<div class="zcol"><canvas id="zc" width="128" height="128"></canvas><span>候选「' + item.char + '」</span></div>'
+    + '</div>'
+    + '<p class="zhint">' + (cell.blank
+        ? '两边这一块都没有笔画，不参与比较。'
+        : '左是你图里的这一块，右是候选字同一位置。看清是笔画走向不同，还是拓片残损、位置错开。')
+    + '</p>'
+    + '<button class="zclose">关闭</button></div>';
+  document.body.appendChild(pop);
+  pop.onclick = function(e){ if (e.target === pop || e.target.className === "zclose") pop.remove(); };
+  function put(id, b64){
+    if (!b64) return;
+    var img = new Image();
+    img.onload = function(){
+      var cv = $(id); if (!cv) return;
+      var ctx = cv.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, 128, 128);
+      ctx.drawImage(img, c * step, r * step, step, step, 0, 0, 128, 128);
+    };
+    img.src = "data:image/png;base64," + b64;
+  }
+  put("zq", state.qimg); put("zc", item.img);
+}
+
+function setGrid(n){ state.gn = n; renderGrid(); }
+
+function renderGrid(){
+  var item = state.result[state.sel], box = $("gridbox");
+  if (!item || !item.grid || !state.qimg){ box.style.display="none"; return; }
+  var g = (state.gn === 3 && item.grid.coarse) ? item.grid.coarse : item.grid;
+  var n = g.n, cells = g.cells, big = (n >= 8);
+
+  function mesh(withNum){
+    var s = '<div class="gmesh" style="grid-template-columns:repeat(' + n + ',1fr);'
+          + 'grid-template-rows:repeat(' + n + ',1fr);">';
+    cells.forEach(function(c, ci){
+      var hue = Math.round(c.sim * 1.2);                 // 0 红 -> 120 绿
+      var bg = c.blank ? 'transparent'
+             : 'hsla(' + hue + ',72%,48%,' + (0.14 + c.sim / 100 * 0.34).toFixed(2) + ')';
+      var t = '';
+      if (withNum) t = c.blank ? (big ? '·' : '空') : String(c.sim);
+      s += '<div class="gcell' + (c.blank ? ' blank' : '') + (big ? ' s8' : '')
+         + '" style="background:' + bg + '" onclick="zoomCell(' + ci + ')">' + t + '</div>';
+    });
+    return s + '</div>';
+  }
+
+  var sum = '';
+  if (g.stats){
+    var st = g.stats, zs = st.zones || [], desc = '';
+    if (zs.length){
+      desc = '最难对上的地方：' + zs.slice(0, 2).map(function(z){
+          var rr = (z.r0 === z.r1) ? ('第' + z.r0 + '行') : ('第' + z.r0 + '–' + z.r1 + '行');
+          var cl = (z.c0 === z.c1) ? ('第' + z.c0 + '列') : ('第' + z.c0 + '–' + z.c1 + '列');
+          return rr + cl + '（平均 ' + z.mean + '，最低 ' + z.low + '）';
+        }).join('；') + '。';
+    }
+    sum = '<p class="gstat">' + st.total + ' 块里 ' + st.valid + ' 块带笔画（其余是白处，不算像不像），'
+        + '这 ' + st.valid + ' 块平均 <b>' + st.mean + '</b>，最低 ' + st.low + '。' + desc + '</p>';
+  }
+
+  var html = '<h3>「' + item.char + '」和你这张图，哪一块像</h3>'
+    + '<div class="gbtns">'
+    + '<button onclick="setGrid(8)" class="' + (big ? 'on' : '') + '">8×8 细看（对齐网络）</button>'
+    + '<button onclick="setGrid(3)" class="' + (big ? '' : 'on') + '">3×3 粗看</button>'
+    + '</div>'
+    + '<div class="grow">'
+    + '<div class="gcol"><div class="gwrap' + (big ? ' big' : '') + '">'
+    + '<img src="data:image/png;base64,' + state.qimg + '" alt="输入">' + mesh(true)
+    + '</div><div class="gcap">你输入的</div></div>'
+    + '<div class="glink">↔</div>'
+    + '<div class="gcol"><div class="gwrap' + (big ? ' big' : '') + '">'
+    + '<img src="data:image/png;base64,' + (item.img || '') + '" alt="候选">' + mesh(false)
+    + '</div><div class="gcap">候选「' + item.char + '」</div></div>'
+    + '</div>'
+    + sum
+    + '<p class="hint">格内数字是这一块的相似度（0–100）：绿色=两边笔画分量接近，红色=差得多；点=两边都空。'
+    + (big ? '切 8×8 是与模型看图的粒度对齐——喂进网络的特征图就是 8×8 个单元，每格管画面六十四个之一。'
+           : '粗看用 3×3，只为一眼扫出大区域的分歧。')
+    + '数字只在本视图内比较（8×8 的格小，容易被白处稀释，别和 3×3 直接对）。它比的是每格的疏密，不是逐笔对位，所以只能指给你“该盯哪一块”——<b>点任意一格</b>，能把这一块放大、两边对着看。那几块低，可能只是写法不同，'
+    + '也可能是它认错了——得您看字形定。</p>';
+  box.innerHTML = html; box.style.display = 'block';
+}
+
+function renderMix(){
+  var item = state.result[state.sel], box = $("mixbox");
+  if (!item || !item.mix){ if (box) box.style.display = "none"; return; }
+  var COL = ["#3a7ca5", "#7aa95c", "#c08552", "#8e6c9e"];
+  var LAB = ["横", "撇", "竖", "捺"];
+  var q = item.mix.q || [], c = item.mix.c || [];
+  if (q.length !== 4 || c.length !== 4){ box.style.display = "none"; return; }
+
+  function bar(v){
+    var s = '<div class="mbar">';
+    for (var i = 0; i < 4; i++){
+      var w = (v[i] * 100).toFixed(1);
+      s += '<i style="width:' + w + '%;background:' + COL[i] + '">'
+         + (v[i] > 0.09 ? LAB[i] : '') + '</i>';
+    }
+    return s + '</div>';
+  }
+  function nums(v){
+    return v.map(function(x){ return Math.round(x * 100); }).join(" / ");
+  }
+
+  var diffs = [];
+  for (var i = 0; i < 4; i++) diffs.push({ i: i, d: Math.abs(q[i] - c[i]) * 100 });
+  diffs.sort(function(a, b){ return b.d - a.d; });
+  var top2 = diffs.slice(0, 2).filter(function(x){ return x.d >= 4; });
+  var say = top2.length
+    ? '差得最多的是' + top2.map(function(x){ return LAB[x.i] + '（' + Math.round(x.d) + ' 个点）'; }).join('和') + '。'
+    : '四种走向的占比基本一致。';
+
+  box.innerHTML = '<h3>笔画构成（骨架走向）</h3>'
+    + '<p class="msub">把笔画压成一条细线，看它主要往哪个方向走。占比是骨架像素的分布，不是笔画数。</p>'
+    + '<div class="mrow"><span class="mlab">你输入的</span>' + bar(q) + '<span class="mnum">' + nums(q) + '</span></div>'
+    + '<div class="mrow"><span class="mlab">候选「' + item.char + '」</span>' + bar(c) + '<span class="mnum">' + nums(c) + '</span></div>'
+    + '<p class="hint">' + say
+    + '横竖撇捺的分布能看出字体习性（隶书横多、行楷撇捺多），但它分不开同字和异字——'
+    + '实测四向占比的判别力只有 0.70~0.89，远低于整体字形比对的 0.997。当参考，别当依据。</p>';
+  box.style.display = "block";
 }
 
 function renderFeats(){
   var item = state.result[state.sel], f = $("feats");
   if (!item || !item.feats || !item.feats.length){ f.style.display="none"; return; }
-  var html = '<h3>“' + item.char + '”凭什么排在这（逐条结构，可一条条核对）</h3>';
-  item.feats.forEach(function(x){
-    html += '<div class="frow"><span>' + x.zh + '</span><span>对上 <b>' + x.agree
-         + '%</b>　这条单独判的准头 <b>' + x.power + '%</b></span></div>';
-  });
-  html += '<p class="hint">“准头”指：只用这一条特征去找字，历史上能命中的比例（随机水平约 0.12%）。'
-       + '数字小，说明它只能当旁证——几条一起看，心里有数即可，不必当判据。</p>';
-  f.innerHTML = html; f.style.display="block";
+  function lv(a){ return a >= 80 ? ["对得上", "ok"] : (a >= 60 ? ["差一点", "mid"] : ["对不上", "no"]); }
+  var pro = [], con = [];
+  item.feats.forEach(function(x){ (x.agree >= 80 ? pro : con).push(x); });
+  var nm = function(x){ return x.plain || x.zh || ""; };
+  var worst = con.length ? con[con.length - 1] : null;
+  var html = '<h3>「' + item.char + '」凭什么排第一</h3>';
+  if (!con.length){
+    html += '<p class="verdict">六条结构全部对得上。</p>';
+  } else {
+    html += '<p class="verdict">' + pro.length + ' 条对得上、' + con.length + ' 条差得多。'
+          + '差得最多的是「' + nm(worst) + '」。</p>';
+  }
+  function row(x){
+    var t = lv(x.agree);
+    return '<div class="frow" title="' + nm(x) + '：相似度 ' + x.agree + '（只在本页内比较，不是概率）">'
+         + '<span>' + nm(x) + '</span><span class="fj ' + t[1] + '">' + t[0] + '</span></div>';
+  }
+  if (pro.length){
+    html += '<div class="fg"><div class="fgt ok">对得上 ' + pro.length + ' 条</div>';
+    pro.forEach(function(x){ html += row(x); });
+    html += '</div>';
+  }
+  if (con.length){
+    html += '<div class="fg"><div class="fgt no">差得多 ' + con.length + ' 条</div>';
+    con.forEach(function(x){ html += row(x); });
+    html += '</div>';
+    html += '<p class="hint">对不上的先别急着否定：拓片被压扁、拉长，或者边角残了，这几条本来就会差。</p>';
+  }
+  html += '<p class="hint">这里比的是形状对不对得上，不是“这个字有多大概率对”。'
+        + '单看一条都不够定案——最后请对着上面两张字形图自己看一眼。</p>';
+  f.innerHTML = html; f.style.display='block';
 }
 
 function renderAdvice(){
   var ad = $("advice"), top = state.result[0];
   var txt = "";
   if (top.prob >= 80){
-    txt = "首选“" + top.char + "”的概率是 " + top.prob + "%，属于这套系统里很可靠的档位。"
+    txt = "首选“" + top.char + "”的历史命中率是 " + top.prob + "%，属于这套系统里很可靠的档位。"
         + "请仍对照字形图确认一眼——它给的是证据，不是结论。";
   } else if (top.prob >= 40){
-    txt = "首选“" + top.char + "”的概率是 " + top.prob + "%，中等。建议把前三个候选的字形图并排比一遍，"
+    txt = "首选“" + top.char + "”的历史命中率是 " + top.prob + "%，中等。建议把前三个候选的字形图并排比一遍，"
         + "重点看正好卡住你的那个部位（上下结构、部首位置、封闭笔画）。";
   } else {
-    txt = "最高概率只有 " + top.prob + "%——这通常意味着<strong>字库里没有这个写法</strong>。"
+    txt = "最高只有 " + top.prob + "%——这通常意味着<strong>字库里没有这个写法</strong>。"
         + "如果您已经认出它是什么字，请直接在下面固化；如果不确定，建议换一张更清楚的拓片再试。";
   }
   ad.innerHTML = txt; ad.style.display = "block";

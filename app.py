@@ -181,7 +181,20 @@ def _aspect_of(canvas):
         return 1.0
     return float((xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1))
 
+# ===== 模板风格标签（"这个候选是哪种字体/载体命中的"）=====
+_FONT_LABELS = {"simhei": "黑体", "simsun": "宋体", "simkai": "楷体", "arial": "Arial",
+                "stxingka": "行楷", "simli": "隶书", "stfangso": "舒体",
+                "msyh": "雅黑", "msyhbd": "雅黑粗体", "sthupo": "琥珀", "stxinwei": "新魏"}
+_LAST_STYLES = []
+
+
+def _font_label(path):
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    return _FONT_LABELS.get(stem, os.path.splitext(os.path.basename(path))[0])
+
+
 def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True):
+    global _LAST_STYLES
     cpath = os.path.join(CACHE_DIR, "templates_cache_%s.pt" % (tag or "main"))
     key = _cache_key(tag, extra_key, pdir=pdir, fonts=fonts)
     if os.path.exists(cpath):
@@ -196,6 +209,8 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
                         pass
                 else:
                     print(f"⚡ 字库缓存命中{'[' + tag + ']' if tag else ''}：{tuple(obj['W'].shape)}")
+                    # 旧缓存没有 styles 字段：给空串占位，前端自动不显示风格标签
+                    _LAST_STYLES = obj.get("styles") or [""] * len(obj["chars"])
                     return (obj["W"].float(), obj["PCA"].float(), obj["basis"].float(),
                             obj["chars"], obj["aspect"])
             print("字库缓存指纹不符（字体/个人模板有更新），重建")
@@ -208,20 +223,22 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
     for p in UI_FONTS:
         if os.path.exists(p):
             ui_fonts.append((p.split("/")[-1], ImageFont.truetype(p, int(128 * 0.7))))
-    imgs, chars_list = [], []
+    imgs, chars_list, styles_list = [], [], []
     for char in (SEARCH_CHARS if fonts else []):
         g = render_glyph(char, font)
         if g is None:
             continue
         imgs.append(normalize_glyph(g))
         chars_list.append(char)
+        styles_list.append(_font_label(FONT_PATHS[0]))
         # 字母/数字/符号：每个再用界面字体渲染一次（同一字在字库里有多条模板，谁分高算谁）
         if char in LATIN_SET:
-            for _, fi in ui_fonts:
+            for uname, fi in ui_fonts:
                 gj = render_glyph(char, fi)
                 if gj is not None:
                     imgs.append(normalize_glyph(gj))
                     chars_list.append(char)
+                    styles_list.append(_font_label(uname))
 
     Ws, Gs = [], []
     for i in range(0, len(imgs), 192):
@@ -241,8 +258,9 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
     pdir = pdir or os.path.join(CACHE_DIR, "personal_templates")
     n_ps = 0
     pch = []
+    pst = []
     if os.path.isdir(pdir):
-        pf, pch, pim = [], [], []
+        pf, pch, pst, pim = [], [], [], []
         for fn in sorted(os.listdir(pdir)):
             if not fn.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")): continue
             ch = fn.split(".")[0].split("_")[0]
@@ -252,6 +270,8 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
             if im.mean() < 127:      # 黑底白字 -> 转成白底黑字
                 im = 255 - im
             pf.append(p); pch.append(ch); pim.append(normalize_glyph(im))
+            # 载体标签：甲骨库的图是拓片，其余是人工固化进来的自定义写法
+            pst.append("甲骨拓片" if tag == "甲骨" else "自定义")
         if pim:
             pv, pg = [], []
             for i in range(0, len(pim), 192):
@@ -262,7 +282,9 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
             asps += [_aspect_of(im) for im in pim]
             n_ps = len(pim)
             print(f"个人模板 {n_ps} 张（{', '.join(pch[:8])}{'…' if len(pch) > 8 else ''}）已并入字库")
-    chars_list = list(chars_list) + list(pch) if n_ps else chars_list
+    if n_ps:
+        chars_list = list(chars_list) + list(pch)
+        styles_list = list(styles_list) + list(pst)
     if len(chars_list) == 0:
         print("⚠️ 字库为空：既没有字体模板，也没有图像模板")
         return None
@@ -284,7 +306,7 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
         # 缓存用 fp16 存：161MB -> 约 80MB，读回来再转 float32 参与打分
         store = (lambda t: t.half()) if LIB_HALF else (lambda t: t)
         torch.save({"key": key, "W": store(Wn), "PCA": store(PCA), "basis": store(basis),
-                    "chars": chars_list, "aspect": asp_t}, cpath)
+                    "chars": chars_list, "aspect": asp_t, "styles": styles_list}, cpath)
         print(f"💾 字库已缓存到 {os.path.basename(cpath)}")
     except Exception as e:
         print("字库缓存写入失败（不影响使用）:", e)
@@ -293,9 +315,11 @@ def build_template_library(mdl=None, tag="", extra_key="", pdir=None, fonts=True
     if Wn.shape[0] != PCA.shape[0]:
         print("⚠️ 双通道行数不一致：W=%d PCA=%d（这次重建作废，继续用旧字库）" % (Wn.shape[0], PCA.shape[0]))
         return None
+    _LAST_STYLES = list(styles_list)
     return Wn, PCA, basis, chars_list, asp_t
 
 TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT = build_template_library(model, tag="主")
+TEMPLATE_STYLES = list(_LAST_STYLES)   # 每条模板来自哪个字体/载体，与 TEMPLATE_CHARS 逐条对齐
 TEMPLATE_VECS = TEMPLATE_VECS.to(device)
 TEMPLATE_PCA = TEMPLATE_PCA.to(device)
 PCA_BASIS = PCA_BASIS.to(device)
@@ -335,7 +359,8 @@ def ensure_oracle():
                 return False
             V, P, B, C, As = res
             _ORACLE.update({'ready': True, 'vecs': V.to(device), 'pca': P.to(device),
-                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device)})
+                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device),
+                            'styles': list(_LAST_STYLES)})
             print("✅ 甲骨字形库就绪：%d 条模板，用时 %.1fs" % (len(C), time.time() - t0))
             return True
         except Exception:
@@ -419,8 +444,22 @@ if _FEAT_TABLE:
     # 只用有一点点判别力的特征做佐证，噪声特征不参与
     _FEAT_USE = [i for i, f in enumerate(_FEAT_TABLE["features"]) if f["power"] >= 0.4]
 
+# 结构特征给人看的说法（内部 key -> 大白话），术语留给代码，界面只讲人话
+_FEAT_PLAIN = {
+    "density": "笔画疏密", "cx": "重心偏左还是偏右", "cy": "重心偏上还是偏下",
+    "aspect": "整体宽窄", "fill": "外框占得满不满", "ncomp": "部件是不是分开的",
+    "holes": "封闭的圈数", "ends": "笔画末梢有几处", "junc": "笔画交叉几处",
+    "q_tl": "左上角的笔画多少", "q_tr": "右上角的笔画多少",
+    "q_bl": "左下角的笔画多少", "q_br": "右下角的笔画多少",
+    "sym_h": "左右是否对称", "sym_v": "上下是否对称",
+    "ent_h": "横向分成几层", "ent_v": "纵向分成几层", "thick": "笔画粗细",
+}
+
+
 def feat_evidence(qimg, cimg, k=6):
-    """查询 vs 候选的结构特征逐条对照：一致度 + 这条特征本身的可信度。"""
+    """查询 vs 候选的结构特征逐条对照。
+    只回答两件事：哪几处对得上、哪几处对不上。
+    不再暴露 power（那是"单条特征单独排序的命中率"，0.x% 的数字对外行等于劝退）。"""
     if _describe_glyph is None or not _FEAT_USE:
         return None, None
     try:
@@ -428,11 +467,16 @@ def feat_evidence(qimg, cimg, k=6):
         zq = (np.array([qd[_FKEYS[i]] for i in _FEAT_USE], np.float32) - _FT_MU[_FEAT_USE]) / _FT_SD[_FEAT_USE]
         zc = (np.array([cd_[_FKEYS[i]] for i in _FEAT_USE], np.float32) - _FT_MU[_FEAT_USE]) / _FT_SD[_FEAT_USE]
         ag = np.exp(-0.5 * (zq - zc) ** 2)
-        order = np.argsort(-np.array([_FEAT_TABLE["features"][i]["power"] for i in _FEAT_USE]))
-        ev = [{"zh": _FEAT_TABLE["features"][_FEAT_USE[j]]["zh"],
-               "agree": int(round(float(ag[j]) * 100)),
-               "power": _FEAT_TABLE["features"][_FEAT_USE[j]]["power"]} for j in order[:k]]
-        return ev, int(round(float(ag.mean()) * 100))
+        rows = []
+        for j, fi in enumerate(_FEAT_USE):
+            ft = _FEAT_TABLE["features"][fi]
+            a = int(round(float(ag[j]) * 100))
+            rows.append({"zh": ft["zh"],
+                         "plain": _FEAT_PLAIN.get(ft["key"], ft["zh"]),
+                         "agree": a,
+                         "pro": bool(a >= 70)})
+        rows.sort(key=lambda r: -r["agree"])   # 先给最像的，人关心的是"哪一处像"
+        return rows[:k], int(round(float(ag.mean()) * 100))
     except Exception:
         return None, None
 
@@ -454,10 +498,232 @@ def glyph_png_b64(ch):
     except Exception:
         return None
 
-def pack_candidates(chars, scores, coss, qimg=None, img_fn=None):
+# ===== 出处（典藏条目）数据接口 =====
+# 这一层只负责"留位置"，不生成内容、不猜页码、不推断卷次。
+# 数据方把 provenance.json 放在 app.py 同目录即可，格式：
+#     {"日": "《甲骨文编》卷一·〇〇三", "月": "..."}
+# 文件不存在 / 字不在表里 -> src 为空串，前端自动不占位。
+PROV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'provenance.json')
+try:
+    with open(PROV_PATH, encoding='utf-8') as _pf:
+        _raw = json.load(_pf)
+    # 以 _ 开头的键（_说明/_格式提示）是给数据方看的注释，不当字处理
+    PROVENANCE = {k: v for k, v in _raw.items() if not str(k).startswith('_')} if isinstance(_raw, dict) else {}
+    print(f"📖 出处表已载入：{len(PROVENANCE)} 条")
+except FileNotFoundError:
+    PROVENANCE = {}
+except Exception as _e:
+    PROVENANCE = {}
+    print("⚠️ provenance.json 读取失败，出处栏留空：", _e)
+
+
+# 辞例表：与出处表分开。出处=这个字形著录在哪本书哪一页；辞例=它在卜辞里的原文。
+# 两者都由外部数据方提供，本层只读、只渲染、不生成。
+CONTEXT = {}
+try:
+    _ctx_path = os.path.join(CACHE_DIR, "context.json")
+    if os.path.exists(_ctx_path):
+        import json as _json2
+        with open(_ctx_path, encoding="utf-8") as _f2:
+            _raw2 = _json2.load(_f2)
+        CONTEXT = {k: v for k, v in _raw2.items() if not str(k).startswith('_')} if isinstance(_raw2, dict) else {}
+        print(f"📜 辞例表已载入：{len(CONTEXT)} 条")
+except Exception as _e2:
+    CONTEXT = {}
+    print("⚠️ context.json 读取失败，辞例栏留空：", _e2)
+
+
+def topk_by_char(s, cs, C, styles=None, k=5):
+    """按「字」归并取最高分：同一字在库里有多个风格模板时，只占一个候选位。
+    之前直接对模板 topk，会出现「稼 88% / 稼 39.5%」这种同一字占两个坑的情况。
+    返回 (indices, metas)：indices 是每字最高分那条模板的位置；metas 含
+      style    这条命中的是哪种字体/载体（旧库没有该信息时为空串）
+      variants 这个字在库里一共有几条模板
+      gap      本字最高分 − 下一个字最高分（比绝对分数更干净的"有没有把握"）"""
+    sv = s.detach().float().cpu().numpy()
+    cvv = cs.detach().float().cpu().numpy()
+    best, count = {}, {}
+    for idx in range(len(sv)):
+        ch = C[idx]
+        count[ch] = count.get(ch, 0) + 1
+        if ch not in best or sv[idx] > best[ch][0]:
+            best[ch] = (float(sv[idx]), idx)
+    order = sorted(best.items(), key=lambda kv: -kv[1][0])
+    idx_out, metas = [], []
+    for rank, (ch, (sc, idx)) in enumerate(order[:k]):
+        nxt = order[rank + 1][1][0] if rank + 1 < len(order) else 0.0
+        st = styles[idx] if (styles and idx < len(styles)) else ""
+        idx_out.append(idx)
+        metas.append({"style": st, "variants": count[ch], "gap": round(sc - nxt, 4)})
+    return idx_out, metas
+
+
+def _thin(bin_img, max_iter=40):
+    """Zhang-Suen 细化：把笔画压成 1 像素宽的骨架。纯 numpy，128×128 约 3.3 ms。"""
+    img = bin_img.astype(np.uint8).copy()
+    changed, it = True, 0
+    while changed and it < max_iter:
+        changed, it = False, it + 1
+        for step in (0, 1):
+            P = np.pad(img, 1)
+            p2 = P[:-2, 1:-1]; p3 = P[:-2, 2:]; p4 = P[1:-1, 2:]; p5 = P[2:, 2:]
+            p6 = P[2:, 1:-1]; p7 = P[2:, :-2]; p8 = P[1:-1, :-2]; p9 = P[:-2, :-2]
+            B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+            seq = [p2, p3, p4, p5, p6, p7, p8, p9, p2]
+            A = sum(((seq[k] == 0) & (seq[k + 1] == 1)).astype(np.uint8) for k in range(8))
+            if step == 0:
+                cond = ((img == 1) & (B >= 2) & (B <= 6) & (A == 1)
+                        & ((p2 * p4 * p6) == 0) & ((p4 * p6 * p8) == 0))
+            else:
+                cond = ((img == 1) & (B >= 2) & (B <= 6) & (A == 1)
+                        & ((p2 * p4 * p8) == 0) & ((p2 * p6 * p8) == 0))
+            if cond.any():
+                img[cond] = 0; changed = True
+    return img
+
+
+def stroke_mix(gray, n=4, stride=2):
+    """骨架走向占比：横 / 撇·捺 / 竖 / 捺·撇。返回 (占比列表, 骨架像素数)。
+
+    为什么必须走骨架：笔画边缘的梯度方向是"笔锋朝向"，不是笔画走向。
+    实测行楷「三」用梯度算出 59% 横，用骨架是 97% 横（黑体 99%）。
+    书法体的起收笔、提按、飞白会把梯度方向整个带偏，只有骨架量的是笔画本身往哪走。
+    """
+    a = np.asarray(gray, np.float32)
+    if a.max() > 1.5:
+        a = a / 255.0
+    if a.mean() > 0.5:                     # 白底黑字 -> 墨=高
+        a = 1.0 - a
+    s = _thin((a > 0.35).astype(np.uint8))
+    ys, xs = np.nonzero(s)
+    total = int(len(ys))
+    if total < 10:
+        return [0.0] * n, total
+    hh, ww = s.shape
+    angs = []
+    for y, x in zip(ys[::stride], xs[::stride]):
+        y0, y1 = max(0, y - 2), min(hh, y + 3)
+        x0, x1 = max(0, x - 2), min(ww, x + 3)
+        pts = np.argwhere(s[y0:y1, x0:x1] > 0).astype(np.float32)
+        if len(pts) < 4:
+            continue
+        pts -= pts.mean(0)
+        w, v = np.linalg.eigh(pts.T @ pts)
+        main = v[:, np.argmax(w)]
+        angs.append(np.degrees(np.arctan2(-main[0], main[1])) % 180.0)
+    if not angs:
+        return [0.0] * n, total
+    angs = np.array(angs)
+    edges = np.linspace(0, 180, n + 1)
+    h = np.zeros(n, np.float32)
+    for k in range(n):
+        if k < n - 1:
+            m = (angs >= edges[k]) & (angs < edges[k + 1])
+        else:
+            m = (angs >= edges[k]) | (angs < edges[0])
+        h[k] = m.sum()
+    h /= max(h.sum(), 1e-8)
+    return [round(float(x), 3) for x in h], total
+
+
+def _ink_profile(img, n=3):
+    """把字形切成 n×n 格，返回每格墨量占比（0~1）。
+    只比"这块有多少笔画"，不比逐像素位置——刻度位置差一点不会归零，
+    这正好对应专家口中的"这块分量像不像"。"""
+    a = np.asarray(img, np.float32)
+    if a.max() <= 1.0:
+        a = a * 255.0
+    if a.mean() > 127:          # 白底黑字 -> 黑底白字（墨=高值）
+        a = 255.0 - a
+    a = (a > 60).astype(np.float32)
+    h, w = a.shape
+    ys = np.linspace(0, h, n + 1).astype(int)
+    xs = np.linspace(0, w, n + 1).astype(int)
+    prof = np.zeros(n * n, np.float32)
+    k = 0
+    for i in range(n):
+        for j in range(n):
+            cell = a[ys[i]:ys[i + 1], xs[j]:xs[j + 1]]
+            prof[k] = float(cell.mean()) if cell.size else 0.0
+            k += 1
+    return prof
+
+
+def grid_match(qimg, cimg, n=8):
+    """查询 vs 候选：逐格墨量对照，默认 8×8——网格与网络的空间粒度对齐
+    （128×128 图切 8 格，每格 16 像素，正好是特征图一个单元覆盖的范围）。
+    另附 3×3 汇总，供"粗看"用。"""
+    pq = _ink_profile(qimg, n); pc = _ink_profile(cimg, n)
+    scale = 0.20 if n >= 8 else 0.12      # 格子小，墨量本身波动大，尺度放宽一点
+    d = (pq - pc) / scale
+    sim = np.exp(-0.5 * d * d)
+    cells = []
+    for k in range(n * n):
+        cells.append({"i": k // n, "j": k % n,
+                      "sim": int(round(float(sim[k]) * 100)),
+                      "q": round(float(pq[k]), 3),
+                      "c": round(float(pc[k]), 3),
+                      "blank": bool(pq[k] < 0.03 and pc[k] < 0.03)})
+    out = {"n": n, "cells": cells}
+    # ---- 汇总：只在"至少一侧有笔画"的格里统计，空白格不算相似 ----
+    valid = [k for k in range(n * n) if not (pq[k] < 0.03 and pc[k] < 0.03)]
+    if valid:
+        def _sm(k):
+            i0, j0 = k // n, k % n
+            vs = [float(sim[ii * n + jj])
+                  for ii in range(max(0, i0 - 1), min(n, i0 + 2))
+                  for jj in range(max(0, j0 - 1), min(n, j0 + 2))
+                  if not (pq[ii * n + jj] < 0.03 and pc[ii * n + jj] < 0.03)]
+            return float(np.mean(vs)) if vs else float(sim[k])
+        # 低分片区：把相邻的低分格并起来，比单格坐标更好指认（"右上偏中那一带"）
+        simsm = dict((k, _sm(k)) for k in valid)      # 邻域平滑后的分数，用来划片区
+        lowmask = set(k for k in valid if simsm[k] < 0.62)
+        seen = set(); zones = []
+        for k in sorted(lowmask):
+            if k in seen:
+                continue
+            stack = [k]; seen.add(k); comp = []
+            while stack:
+                q = stack.pop(); comp.append(q)
+                qi, qj = q // n, q % n
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ii, jj = qi + di, qj + dj
+                    if 0 <= ii < n and 0 <= jj < n:
+                        kk = ii * n + jj
+                        if kk in lowmask and kk not in seen:
+                            seen.add(kk); stack.append(kk)
+            if len(comp) >= 2:
+                zones.append({"r0": min(c // n for c in comp) + 1, "r1": max(c // n for c in comp) + 1,
+                              "c0": min(c % n for c in comp) + 1, "c1": max(c % n for c in comp) + 1,
+                              "mean": int(round(float(np.mean([simsm[c] for c in comp])) * 100)),
+                              "low": int(round(float(min(sim[c] for c in comp)) * 100)),
+                              "size": len(comp)})
+        zones.sort(key=lambda z: (z["mean"], -z["size"]))
+        worst = sorted(valid, key=_sm)[:5]
+        out["stats"] = {
+            "valid": len(valid), "total": n * n,
+            "mean": int(round(float(np.mean([sim[k] for k in valid])) * 100)),
+            "low": int(round(float(min(sim[k] for k in valid)) * 100)),
+            "worst": [{"i": k // n, "j": k % n,
+                       "sim": int(round(float(sim[k]) * 100)),
+                       "sm": int(round(_sm(k) * 100))} for k in worst],
+        }
+        out["stats"]["zones"] = zones[:3]
+    if n > 3:
+        out["coarse"] = grid_match(qimg, cimg, n=3)
+    return out
+
+
+def pack_candidates(chars, scores, coss, qimg=None, img_fn=None, metas=None):
     """统一的候选包：char / 余弦 / 校准概率 / 图库图 / 结构特征逐条对照。
     这四样齐了专家才看得懂"凭什么"，也才有资格说这是候选而不是结论。
     img_fn：甲骨模式下用来取"字库里那张甲骨图"，不传则渲染字体字形。"""
+    qmix = None
+    if qimg is not None:
+        try:
+            qmix = stroke_mix(qimg)
+        except Exception:
+            qmix = None
     out = []
     for i, ch in enumerate(chars):
         c = float(coss[i]) if coss is not None else float(scores[i])
@@ -475,10 +741,28 @@ def pack_candidates(chars, scores, coss, qimg=None, img_fn=None):
         item = {"char": ch,
                 "score": round(c, 3),      # 真实余弦，别再用融合分充数
                 "prob": round(prob_of(c) * 100, 1),
+                # 出处占位：留给典藏/字典数据方填入（书名·卷·页·条号）。
+                # 本层不生成、不推断、不猜页码；空串时前端不占位置。
+                "src": str(PROVENANCE.get(ch, "")),
+                # 辞例占位：卜辞原文/编号，由辞例库填；本层不生成
+                "ctx": str(CONTEXT.get(ch, "")),
                 "img": (base64.b64encode(cv2.imencode('.png', g)[1].tobytes()).decode()
                         if img_arr is not None else glyph_png_b64(ch))}
         if ev is not None:
             item["feats"] = ev          # 只给逐条提示，不给合成一致度（实测会误导：龍认成靛也有 91%）
+        if qimg is not None and g is not None:
+            try:
+                item["grid"] = grid_match(qimg, g, n=8)   # 8×8：对齐网络空间粒度，另附 3×3 汇总
+            except Exception:
+                pass
+        if qmix is not None and g is not None:
+            try:
+                cmix = stroke_mix(g)
+                item["mix"] = {"q": qmix[0], "c": cmix[0], "ql": qmix[1], "cl": cmix[1]}
+            except Exception:
+                pass
+        if metas and i < len(metas):
+            item.update({k: v for k, v in metas[i].items() if v not in ("", None)})
         out.append(item)
     return out
 
@@ -861,12 +1145,11 @@ def predict_canvas(img_np):
     vec, grid = forward_dual(img_tensor)
     s = score_templates(vec, grid, asp=torch.tensor([qasp], device=device))[0]
     cs = cos_of(vec, grid)[0]
-    topk_scores, topk_indices = torch.topk(s, 5)
-
-    topk_res = pack_candidates([TEMPLATE_CHARS[i.item()] for i in topk_indices],
-                               [float(s[i]) for i in topk_indices],
-                               [float(cs[i]) for i in topk_indices],
-                               qimg=img_np)
+    tk_i, metas = topk_by_char(s, cs, TEMPLATE_CHARS, styles=TEMPLATE_STYLES, k=5)
+    topk_res = pack_candidates([TEMPLATE_CHARS[i] for i in tk_i],
+                               [float(s[i]) for i in tk_i],
+                               [float(cs[i]) for i in tk_i],
+                               qimg=img_np, metas=metas)
     return topk_res[0]["char"], topk_res
 
 def _runs(profile):
@@ -1051,7 +1334,12 @@ def predict():
         img_data = req_data['image'].split(',')[1]
         is_canvas = req_data.get('is_canvas', False)
         
-        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        img = Image.open(BytesIO(base64.b64decode(img_data)))
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            img = img.convert("RGBA")
+            _bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(_bg, img)
+        img = img.convert('L')
         img_np = np.array(img, dtype=np.uint8)
         
         if is_canvas:
@@ -1098,12 +1386,14 @@ def predict():
                     t = torch.tensor(cv_.astype(np.float32) / 255.0).unsqueeze(0).unsqueeze(0).to(device)
                     vec, grid = forward_dual(t, mdl)
                     qasp = torch.tensor([float(bw) / max(1, bh)], device=device)
-                    topk_scores, topk_idx = torch.topk(score_templates(vec, grid, V, Pc, B, qasp, At)[0], 5)
+                    s_all = score_templates(vec, grid, V, Pc, B, qasp, At)[0]
                     cs = cos_of(vec, grid, V, Pc, B)[0]
-                    res = pack_candidates([C[i.item()] for i in topk_idx],
-                                          [float(topk_scores[j]) for j in range(len(topk_idx))],
-                                          [float(cs[i]) for i in topk_idx],
-                                          qimg=cv_)
+                    _st = None if tiny else TEMPLATE_STYLES
+                    tk_i, metas = topk_by_char(s_all, cs, C, styles=_st, k=5)
+                    res = pack_candidates([C[i] for i in tk_i],
+                                          [float(s_all[i]) for i in tk_i],
+                                          [float(cs[i]) for i in tk_i],
+                                          qimg=cv_, metas=metas)
                     return jsonify({'text': res[0]["char"], 'topk': res, 'debug_image_base64': None})
 
         # 分行：以"行首框的纵向中心"为锚，容差按字高而不是按框高（碎小框不会把行切歪）
@@ -1242,7 +1532,7 @@ def oracle_img(ch):
 def _reload_library(kind="font"):
     """模板变了就重建字库，重建期间旧字库继续对外服务。
     重建失败或两条通道行数不一致时，一律不换，保住可用状态。"""
-    global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT, CHAR_IDX
+    global TEMPLATE_VECS, TEMPLATE_PCA, PCA_BASIS, TEMPLATE_CHARS, TEMPLATE_ASPECT, CHAR_IDX, TEMPLATE_STYLES
     global _ORACLE_FILE_IDX
     lock = _LIB_LOCK if kind == "font" else _ORACLE_LOCK
     state = _LIB_STATE if kind == "font" else _ORACLE_STATE
@@ -1262,12 +1552,14 @@ def _reload_library(kind="font"):
                             TEMPLATE_VECS, TEMPLATE_PCA = V.to(device), P.to(device)
                             PCA_BASIS, TEMPLATE_ASPECT = B.to(device), As.to(device)
                             TEMPLATE_CHARS = C
+                            TEMPLATE_STYLES = list(_LAST_STYLES)
                             CHAR_IDX = {}
                             for _i, _c in enumerate(C):
                                 CHAR_IDX.setdefault(_c, []).append(_i)
                         else:
                             _ORACLE.update({'ready': True, 'vecs': V.to(device), 'pca': P.to(device),
-                                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device)})
+                                            'basis': B.to(device), 'chars': C, 'aspect': As.to(device),
+                                            'styles': list(_LAST_STYLES)})
                             _ORACLE_FILE_IDX = None
                         state.update({"busy": False, "ok": True, "rows": len(C),
                                       "msg": "字库已更新（%d 条）" % len(C)})
@@ -1319,7 +1611,12 @@ def api_recognize():
             if not ensure_oracle():
                 return jsonify({'ok': False, 'error': '甲骨字库还没来得及建好，稍等再试'})
         img_data = request.json['image'].split(',')[1]
-        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        img = Image.open(BytesIO(base64.b64decode(img_data)))
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            img = img.convert("RGBA")
+            _bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(_bg, img)
+        img = img.convert('L')
         np_img = np.array(img, np.uint8)
         if float(np.mean(np_img)) > 127:
             np_img = 255 - np_img
@@ -1345,10 +1642,11 @@ def api_recognize():
         s = score_templates(vec, grid, V, Pc, B,
                             asp=torch.tensor([qasp], dtype=torch.float32, device=device), asp_t=At)[0]
         cs = cos_of(vec, grid, V, Pc, B)[0]
-        tk_s, tk_i = torch.topk(s, 5)
-        res = pack_candidates([C[i.item()] for i in tk_i],
-                              [float(tk_s[j]) for j in range(len(tk_i))],
-                              [float(cs[i]) for i in tk_i], qimg=cv_, img_fn=imfn)
+        _sty = _ORACLE.get('styles') if mode == "oracle" else TEMPLATE_STYLES
+        tk_i, metas = topk_by_char(s, cs, C, styles=_sty, k=5)
+        res = pack_candidates([C[i] for i in tk_i],
+                              [float(s[i]) for i in tk_i],
+                              [float(cs[i]) for i in tk_i], qimg=cv_, img_fn=imfn, metas=metas)
         _, qb = cv2.imencode('.png', (255 - cv_).astype(np.uint8))
         return jsonify({'ok': True, 'text': res[0]['char'], 'topk': res, 'mode': mode,
                         'query_img': base64.b64encode(qb.tobytes()).decode(),
@@ -1367,7 +1665,12 @@ def api_anchor():
         if len(ch) != 1:
             return jsonify({'ok': False, 'error': '请只填一个字'})
         img_data = request.json['image'].split(',')[1]
-        img = Image.open(BytesIO(base64.b64decode(img_data))).convert('L')
+        img = Image.open(BytesIO(base64.b64decode(img_data)))
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            img = img.convert("RGBA")
+            _bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            img = Image.alpha_composite(_bg, img)
+        img = img.convert('L')
         np_img = np.array(img, np.uint8)
         if float(np.mean(np_img)) <= 127:
             np_img = 255 - np_img                       # 统一成白底黑字存盘
