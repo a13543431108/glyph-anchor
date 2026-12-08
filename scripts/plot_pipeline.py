@@ -50,14 +50,13 @@ box(11.05, 2.0, 2.05, 2.15, "余弦最近邻\n同字多模板取最大\n\n0.8 ·
 box(13.55, 2.3, 2.3, 1.55, "输出\nTop-5 候选 + 余弦\n+ 校准概率 + 命中模板", C_OUT, fs=9.0)
 
 # 模板库（右侧上方）
-box(9.6, 4.55, 5.4, 0.62, "模板库（锚点）：每字 2 条印刷模板；加一张样本即生效，可精确删除", C_DB, fs=9.0)
-arrow(10.6, 4.55, 10.6, 4.15, color="#8a5fb0", lw=1.1)
+box(9.6, 4.45, 5.4, 0.85, "模板库（锚点）：每字 2 条印刷模板\n加一张样本即生效，可精确删除；输出经人工确认后「固化」写回", C_DB, fs=8.5)
+arrow(11.55, 4.45, 11.55, 4.15, color="#8a5fb0", lw=1.1)
 
 # 锚点闭环：输出 → 人工确认 → 固化写回模板库（虚线）
-ax.add_patch(FancyArrowPatch((14.05, 3.85), (14.05, 4.55), arrowstyle="-|>", mutation_scale=13,
+ax.add_patch(FancyArrowPatch((14.05, 3.85), (14.05, 4.45), arrowstyle="-|>", mutation_scale=13,
                              linewidth=1.1, color="#8a5fb0", linestyle="dashed",
-                             connectionstyle="arc3,rad=-0.25"))
-ax.text(14.35, 4.28, "人工确认后固化写回", fontsize=8.5, color="#8a5fb0", rotation=90, va="center", ha="left")
+                             connectionstyle="arc3,rad=-0.2"))
 
 # 主链箭头
 arrow(1.9, 3.12, 2.15, 3.12)
