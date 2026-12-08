@@ -35,10 +35,16 @@
 - 对第三方数据（如 HUST-OBC）的再授权
 - 任何形式的再授权（sublicense），除非协议明确写明
 
-## 联系方式\n\n- 邮箱：**3093058215@qq.com**（主题请写 `Commercial License`）\n- 仓库 Issue：标题注明 `Commercial License`\n\n## 说明
+## 联系方式
+
+- 邮箱：**3093058215@qq.com**（主题请写 `Commercial License`）
+- 仓库 Issue：标题注明 `Commercial License` 
+
+## 说明
 
 - 未取得书面授权前的商业使用，按 `LICENSE` 属违约，许可自动终止
 - 已签署的商业客户不受后续许可证变更影响
 - 本文件是授权框架说明，不构成法律意见；正式条款以双方签署的协议为准
+
 
 
