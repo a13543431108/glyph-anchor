@@ -47,7 +47,7 @@
 | 整块粘连糊成一团 | 75.0% | 87.5% |
 | 残缺 + 裂纹 + 噪点叠加 | 95.0% | 97.5% |
 
-![](docs/guji_bench.png)
+![](docs/img/guji_bench.png)
 
 同一张图的右半是检索规模：字库 30 万条时一条查询 GPU 0.9 ms / CPU 38 ms，100 万条 GPU 2.1 ms / CPU 133 ms；30 万条的 fp16 索引约 293 MB。
 
@@ -67,7 +67,7 @@
 
 **把自家字典训一遍会怎样**（53k 张、一张 5070Ti 笔记本卡、2.7 分钟）：已见类 Top-1 34%→68%、Top-5 48%→84%；完全没见过的类 Top-1 42%→57%、Top-5 57%→76%。一句话：训练把「库里有的字」查得很准，「从没见过的字」基本不涨——后者是释读问题，不是检索问题。复现见 `scripts/obc_finetune.py` / `scripts/obc_finetune_r18.py`。
 
-![](docs/obc_top5.png)
+![](docs/img/obc_top5.png)
 
 ## 怎么跑
 
@@ -94,13 +94,17 @@ python make_charset.py ui                     # 生成 custom_chars.txt 裁剪�
 ## 目录
 
 ```
-app.py           Flask 服务 + 切分 + 双通道打分
-train.py         网络定义 + 对比学习训练
-export_onnx.py   导出 ONNX + INT8 量化（69.5MB → 18.3MB）
-learn_char.py    加字工具（样本写入 personal_templates/）
-make_charset.py  字库裁剪工具
-docs/            基准原始数据（ours / paddle 的 JSON）与三张实测图
-oracle_lib/      甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集，见其中 README.txt）
+app.py            Flask 服务：切分 + 双通道打分 + 接口
+train.py          网络定义 + 对比学习训练
+workbench.html    给非技术使用者的工作台页面
+export_onnx.py    导出 ONNX + INT8 量化（68.9MB → 18.3MB）
+learn_char.py     加字工具（样本写入 personal_templates/）
+make_charset.py   字库裁剪工具（生成 custom_chars.txt）
+启动.bat          Windows 一键启动：建环境、装依赖、开浏览器
+requirements.txt  依赖
+docs/             文档 + img/ 实测图 + 基准原始 JSON
+oracle_lib/       甲骨字形参照库（1241 字 / 2482 张，HUST-OBC 子集，见其中 README.txt）
+scripts/          基准与校准脚本（可复现 docs/ 里的数字）
 ```
 
 文档（`docs/`）：
