@@ -13,3 +13,6 @@ dist/
 *.zip
 _build/
 
+
+.feat_cache/
+

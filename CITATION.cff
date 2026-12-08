@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this repository or its weights, please cite it as below."
+title: "glyph-anchor: zero-training open-set single-glyph retrieval"
+abstract: "A lightweight (18–69 MB), zero-training retrieval layer for open-set single-character recognition: glyph templates are the knowledge, the encoder is shared, and outputs are candidates with calibrated confidence rather than conclusions."
+authors:
+  - name: "AF"
+version: "0.1.0"
+date-released: "2026-12-09"
+license: "PolyForm-Noncommercial-1.0.0"
+repository-code: "https://github.com/a13543431108/glyph-anchor"
+keywords:
+  - glyph retrieval
+  - open-set recognition
+  - zero-shot
+  - Chinese characters
+  - oracle bone script
